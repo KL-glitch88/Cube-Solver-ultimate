@@ -50,12 +50,23 @@
             <div class="face-guide" id="face-guide"></div>
           </div>
         </div>
+        <div class="quick-tools" role="group" aria-label="Quick entry tools">
+          <button type="button" class="text-button" id="fill-face">Fill face</button>
+          <button type="button" class="text-button" id="fill-solved">Start solved</button>
+          <button type="button" class="text-button" id="undo" disabled>Undo</button>
+          <button type="button" class="text-button" id="redo" disabled>Redo</button>
+          <button type="button" class="text-button" id="scan-face">Scan face</button>
+        </div>
         <details class="scheme" id="scheme-details">
           <summary>Cube colour scheme</summary>
           <p>The default is white opposite yellow, green opposite blue, and red opposite orange, with white on top, green in front and red to the right when solved. For a different cube, enter its known solved colours below. These are the reference colours and can differ from the way you’re holding the cube.</p>
           <div class="scheme-grid" id="scheme"></div>
           <p class="scheme-error" id="scheme-error" role="status"></p>
         </details>
+        <label class="shorter-toggle" id="shorter-wrap" hidden>
+          <input type="checkbox" id="shorter-mode">
+          <span>Shorter 5×5 solution <small>(takes longer)</small></span>
+        </label>
         <div class="editor-actions">
           <button type="button" class="primary" id="solve">Check &amp; solve <span aria-hidden="true">↗</span></button>
           <button type="button" class="secondary" id="example">Try an example</button>
@@ -68,14 +79,42 @@
           <span class="preview-label" id="preview-label">Live entry</span>
         </div>
         <div class="stage">
-          <canvas id="cube-view" width="720" height="490" role="img" aria-label="Preview of the top, front and right faces"></canvas>
-          <div class="view-faces" aria-label="Faces shown"><span><b>U</b> Top</span><span><b>F</b> Front</span><span><b>R</b> Right</span></div>
+          <canvas id="cube-view" width="720" height="490" role="img" aria-label="Preview of the top, front and right faces. Drag to rotate."></canvas>
+          <button type="button" class="secondary reset-view" id="reset-view" hidden>Reset view</button>
+          <div class="view-faces" id="view-faces" aria-label="Faces shown"><span><b>U</b> Top</span><span><b>F</b> Front</span><span><b>R</b> Right</span></div>
         </div>
-        <button type="button" class="secondary replay-turn" id="replay-turn" aria-controls="cube-view" hidden>↻ Replay turn</button>
+        <div class="playback-bar" id="playback-bar" hidden>
+          <button type="button" class="secondary replay-turn" id="replay-turn" aria-controls="cube-view">↻ Replay turn</button>
+          <button type="button" class="secondary" id="autoplay-turn">▶ Play</button>
+          <label class="speed-control">Speed
+            <select id="play-speed" aria-label="Playback speed">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+          </label>
+        </div>
         <div class="results" id="results" aria-live="polite"></div>
       </section>
     </div>
   </main>
+  <dialog class="scanner-dialog" id="scanner-dialog" aria-labelledby="scanner-title">
+    <div class="scanner-head">
+      <h3 id="scanner-title">Scan face</h3>
+      <button type="button" class="text-button" id="scanner-close" aria-label="Close scanner">✕</button>
+    </div>
+    <p class="scanner-hint" id="scanner-hint">Align the face inside the grid, then tap Capture.</p>
+    <div class="scanner-frame">
+      <video id="scanner-video" autoplay playsinline muted></video>
+      <canvas id="scanner-overlay" width="320" height="320"></canvas>
+    </div>
+    <p class="scanner-status" id="scanner-status" role="status"></p>
+    <div class="scanner-actions">
+      <button type="button" class="primary" id="scanner-capture">Capture face</button>
+      <button type="button" class="secondary" id="scanner-cancel">Cancel</button>
+    </div>
+  </dialog>
   <footer><span>Cube Solver</span><span>Enter on your phone. Follow along on your cube.</span></footer>
 </body>
 </html>

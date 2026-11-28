@@ -4,9 +4,22 @@
   const { faces, vectors, colours } = Cube;
   const W = 720;
   const H = 490;
-  const positionInView = ([x, y, z]) => [351 + 98 * x - 81 * z, 218 - 95 * y + 40 * x + 43 * z];
-  const cameraDepth = ([x, y, z]) => 7695 * x + 7454 * y + 9310 * z;
-  const facingCamera = normal => cameraDepth(normal) > 0;
+  const DEFAULT_YAW = 0.6907;
+  const DEFAULT_PITCH = 0.5529;
+  function makeCamera(yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const dir = [sy * cp, sp, cy * cp];
+    const positionInView = ([x, y, z]) => {
+      const x1 = x * cy - z * sy;
+      const z1 = x * sy + z * cy;
+      const y2 = y * cp - z1 * sp;
+      return [351 + 127 * x1, 218 - 115 * y2];
+    };
+    const cameraDepth = ([x, y, z]) => x * dir[0] + y * dir[1] + z * dir[2];
+    const facingCamera = normal => cameraDepth(normal) > 0;
+    return { dir, positionInView, cameraDepth, facingCamera };
+  }
   const cubiesBySize = new Map([2, 3, 4, 5].map(size => {
     const coords = Array.from({ length: size }, (_, index) => (2 * index + 1) / size - 1);
     return [size, coords.flatMap(x => coords.flatMap(y => coords.map(z => [x, y, z])))];
@@ -56,7 +69,8 @@
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   }
 
-  function paint(ctx, state, { move, size = 2, fraction = 0, intro = 1, completed = false, flags = [] } = {}) {
+  function paint(ctx, state, { move, size = 2, fraction = 0, intro = 1, completed = false, flags = [], yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH } = {}) {
+    const { dir: camDir, positionInView, cameraDepth, facingCamera } = makeCamera(yaw, pitch);
     const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
     if (ctx.canvas.width !== Math.round(W * dpr) || ctx.canvas.height !== Math.round(H * dpr)) {
       ctx.canvas.width = Math.round(W * dpr);
@@ -268,7 +282,7 @@
           const rotatedSide = turnPoint(sideNormal, axis, angle);
           const sideDepth = cameraDepth(rotatedSide);
           if (sideDepth <= 0) continue;
-          const fade = Math.min(1, sideDepth / 1800);
+          const fade = Math.min(1, sideDepth / 0.13);
           const tangent = turnPoint(sideNormal, axis, dir * Math.PI / 2);
           const band = [
             slicePoint(sideNormal, tangent, a0, -1),
@@ -311,7 +325,11 @@
         }
 
         if (!hasVisibleOuterCap) {
-          const badge3d = [1.12, 1.12, 1.12];
+          const badge3d = [
+            camDir[0] >= 0 ? 1.12 : -1.12,
+            camDir[1] >= 0 ? 1.12 : -1.12,
+            camDir[2] >= 0 ? 1.12 : -1.12,
+          ];
           badge3d[axis] = aMid + lift * sign;
           const [bx, by] = positionInView(badge3d);
           drawMoveBadge(bx, by, moveLabel, completed ? 0.9 : 1);
@@ -394,5 +412,11 @@
     ctx.restore();
   }
 
+  paint.DEFAULT_YAW = DEFAULT_YAW;
+  paint.DEFAULT_PITCH = DEFAULT_PITCH;
+  paint.visibleFaces = (yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH) => {
+    const { facingCamera } = makeCamera(yaw, pitch);
+    return faces.filter(face => facingCamera(vectors[face][0]));
+  };
   globalThis.paintCube = paint;
 })();

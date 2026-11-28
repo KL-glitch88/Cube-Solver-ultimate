@@ -8,6 +8,15 @@
   const canvas = byId('cube-view');
   const ctx = canvas.getContext('2d');
   const replay = byId('replay-turn');
+  const playbackBar = byId('playback-bar');
+  const autoplayBtn = byId('autoplay-turn');
+  const playSpeed = byId('play-speed');
+  const resetViewBtn = byId('reset-view');
+  const viewFacesEl = byId('view-faces');
+  const shorterWrap = byId('shorter-wrap');
+  const shorterMode = byId('shorter-mode');
+  const undoBtn = byId('undo');
+  const redoBtn = byId('redo');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const cornerPositions = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
   const sizeButtons = document.querySelectorAll('.cube-types button');
@@ -24,6 +33,12 @@
   let busyStart = 0;
   let busyTimer = 0;
   let solveFailed = false;
+  let autoplaying = false;
+  let autoTimer = 0;
+  let yaw = paintCube.DEFAULT_YAW ?? 0.6907;
+  let pitch = paintCube.DEFAULT_PITCH ?? 0.5529;
+  const undoStack = [];
+  const redoStack = [];
   const sizeLabel = () => size + '×' + size;
   const perFace = () => size * size;
   const positionLabel = index => size === 2 ? cornerPositions[index]
@@ -49,6 +64,28 @@
   let animationFrame = 0;
   let previewAfterTurn = false;
 
+  function emptyStickers(cubeSize) {
+    const arr = Array(6 * cubeSize * cubeSize).fill('');
+    if (cubeSize % 2 === 1) {
+      const mid = Math.floor(cubeSize * cubeSize / 2);
+      faces.forEach((_, fi) => { arr[fi * cubeSize * cubeSize + mid] = standard[fi]; });
+    }
+    return arr;
+  }
+
+  function pushHistory() {
+    undoStack.push(stickers.slice());
+    if (undoStack.length > 60) undoStack.shift();
+    redoStack.length = 0;
+  }
+
+  function stopAutoplay() {
+    autoplaying = false;
+    clearTimeout(autoTimer);
+    autoTimer = 0;
+    if (autoplayBtn) autoplayBtn.textContent = '▶ Play';
+  }
+
   function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text) element.textContent = text;
@@ -64,6 +101,7 @@
   }
 
   function resetResult() {
+    stopAutoplay();
     cancelAnimationFrame(animationFrame);
     if (busy && workerSize === 5) {
       worker?.terminate();
@@ -98,6 +136,11 @@
       for (let i = 0; i < perFace(); i++) {
         const index = tiles.length;
         const tile = button('', 'tile', () => {
+          if (stickers[index] === selected) {
+            focusFace(face);
+            return;
+          }
+          pushHistory();
           stickers[index] = selected;
           focusFace(face);
           resetResult();
@@ -114,7 +157,8 @@
   }
 
   faces.forEach((face, fi) => {
-    const tab = button(face, 'secondary', () => focusFace(face));
+    const tab = button('', 'secondary', () => focusFace(face));
+    tab.append(node('span', face), node('span', '', 'face-badge'));
     tab.setAttribute('aria-label', names[face] + ' face');
     faceButtons.set(face, tab);
     facePicker.append(tab);
@@ -133,12 +177,17 @@
   });
 
   for (const code of ['W', 'Y', 'R', 'O', 'G', 'B', '']) {
-    const swatch = button(code || 'Erase', code ? 'colour' : 'colour erase', () => {
+    const swatch = button('', code ? 'colour' : 'colour erase', () => {
       selected = code;
       drawPalette();
     });
+    if (code) {
+      swatch.append(node('span', code), node('span', '', 'swatch-count'));
+      swatch.style.setProperty('--swatch', colours[code][1]);
+    } else {
+      swatch.textContent = 'Erase';
+    }
     swatch.setAttribute('aria-label', code ? colours[code][0] : 'Erase a sticker');
-    if (code) swatch.style.setProperty('--swatch', colours[code][1]);
     swatches.set(code, swatch);
     byId('palette').append(swatch);
   }
@@ -162,6 +211,7 @@
   function drawEntry() {
     const flags = new Set(alternatives[choice]?.changes ?? report?.flags ?? report?.faults?.flatMap(fault => Cube.corners[fault.slot]) ?? []);
     const count = stickers.filter(Boolean).length;
+    const expectedPerColour = perFace();
     const progress = node('progress');
     progress.max = stickers.length;
     progress.value = count;
@@ -173,8 +223,39 @@
       tile.dataset.filled = String(Boolean(colour));
       tile.style.setProperty('--swatch', colour ? colours[colour][1] : 'transparent');
       tile.classList.toggle('flag', flags.has(index));
-      tile.setAttribute('aria-label', names[faces[Math.floor(index / perFace())]] + ' ' + positionLabel(index % perFace()) + ', ' + (colour ? colours[colour][0] : 'empty'));
+      tile.setAttribute('aria-label', names[faces[Math.floor(index / expectedPerColour)]] + ' ' + positionLabel(index % expectedPerColour) + ', ' + (colour ? colours[colour][0] : 'empty'));
     });
+    // Live colour counters on palette swatches
+    const colourCounts = {};
+    for (const c of stickers) if (c) colourCounts[c] = (colourCounts[c] || 0) + 1;
+    swatches.forEach((swatch, code) => {
+      if (!code) return;
+      const n = colourCounts[code] || 0;
+      const counter = swatch.querySelector('.swatch-count');
+      if (counter) counter.textContent = n + '/' + expectedPerColour;
+      swatch.classList.toggle('over', n > expectedPerColour);
+      swatch.classList.toggle('done', n === expectedPerColour);
+      swatch.setAttribute('aria-label', colours[code][0] + ', ' + n + ' of ' + expectedPerColour + ' entered');
+    });
+    // Per-face completion and flag badges
+    faces.forEach((face, fi) => {
+      const tab = faceButtons.get(face);
+      if (!tab) return;
+      const start = fi * expectedPerColour;
+      let filled = 0;
+      let flagged = false;
+      for (let i = start; i < start + expectedPerColour; i++) {
+        if (stickers[i]) filled++;
+        if (flags.has(i)) flagged = true;
+      }
+      const complete = filled === expectedPerColour;
+      tab.classList.toggle('complete', complete);
+      tab.classList.toggle('has-flag', flagged);
+      const badge = tab.querySelector('.face-badge');
+      if (badge) badge.textContent = complete ? '✓' : filled + '/' + expectedPerColour;
+    });
+    if (undoBtn) undoBtn.disabled = !undoStack.length;
+    if (redoBtn) redoBtn.disabled = !redoStack.length;
     const duplicate = size % 2 === 0 && new Set(scheme).size !== 6;
     byId('solve').disabled = duplicate || busy;
     byId('scheme-error').textContent = duplicate ? 'Choose each reference colour once.' : '';
@@ -186,9 +267,20 @@
     const data = solution ? solution.states[step + Number(previewAfterTurn)] : repair?.next ?? stickers;
     const label = nextMove ? (previewAfterTurn ? 'After move ' : 'Before move ') + (step + 1) : 'Solved';
     byId('preview-label').textContent = solution ? label : repair ? 'Suggested layout' : busy ? 'Checking…' : 'Live entry';
+    if (playbackBar) playbackBar.hidden = !nextMove || !ctx;
     replay.hidden = !nextMove || !ctx;
     replay.textContent = reducedMotion.matches ? (previewAfterTurn ? 'Show before turn' : 'Show after turn') : '↻ Replay turn';
-    canvas.setAttribute('aria-label', ['U', 'F', 'R'].map(face => {
+    const orbited = Math.abs(yaw - (paintCube.DEFAULT_YAW ?? 0.6907)) > 0.02 || Math.abs(pitch - (paintCube.DEFAULT_PITCH ?? 0.5529)) > 0.02;
+    if (resetViewBtn) resetViewBtn.hidden = !orbited;
+    const shownFaces = paintCube.visibleFaces ? paintCube.visibleFaces(yaw, pitch) : ['U', 'F', 'R'];
+    if (viewFacesEl) {
+      viewFacesEl.replaceChildren(...shownFaces.map(face => {
+        const chip = node('span');
+        chip.append(node('b', face), document.createTextNode(' ' + names[face]));
+        return chip;
+      }));
+    }
+    canvas.setAttribute('aria-label', shownFaces.map(face => {
       const index = faces.indexOf(face) * perFace();
       return names[face] + ' face: ' + data.slice(index, index + perFace()).map(c => c ? colours[c][0] : 'empty').join(', ');
     }).join('. '));
@@ -196,25 +288,46 @@
     const demo = size === 2 && !solution && !repair && stickers.every(c => !c);
     const visual = demo ? ['W', 'G', 'Y', 'W', 'B', 'R', 'O', 'Y', 'G', 'R', 'B', 'G'] : data;
     const flags = repair?.changes ?? report?.flags ?? report?.faults?.flatMap(fault => Cube.corners[fault.slot]) ?? [];
-    paintCube(ctx, visual, { move: nextMove, size, completed: previewAfterTurn, flags });
+    paintCube(ctx, visual, { move: nextMove, size, completed: previewAfterTurn, flags, yaw, pitch });
     if (demo) canvas.setAttribute('aria-label', 'Illustration of a scrambled 2×2 cube');
   }
 
   function playTurn() {
     cancelAnimationFrame(animationFrame);
     const move = solution?.moves[step];
-    if (!ctx || !move) return;
+    if (!ctx || !move) {
+      stopAutoplay();
+      return;
+    }
+    const speed = Number(playSpeed?.value) || 1;
     if (reducedMotion.matches) {
       previewAfterTurn = !previewAfterTurn;
       drawPreview();
+      if (autoplaying) {
+        autoTimer = setTimeout(() => {
+          if (!autoplaying || !solution) return;
+          if (step + 1 < solution.moves.length) {
+            step++;
+            previewAfterTurn = false;
+            drawPreview();
+            renderSolution();
+            playTurn();
+          } else {
+            step = solution.moves.length;
+            stopAutoplay();
+            drawPreview();
+            renderSolution();
+          }
+        }, Math.round(700 / speed));
+      }
       return;
     }
     previewAfterTurn = false;
     drawPreview();
     const introStart = performance.now();
-    const turnDelay = 280;
+    const turnDelay = Math.round(280 / speed);
     const start = introStart + turnDelay;
-    const duration = notation(move).endsWith('2') ? 920 : 680;
+    const duration = Math.round((notation(move).endsWith('2') ? 920 : 680) / speed);
     const data = solution.states[step];
     const label = byId('preview-label');
     const playingLabel = 'Playing move ' + (step + 1) + ' · ' + notation(move);
@@ -227,7 +340,7 @@
       if (now < start) {
         const intro = Math.min(1, (now - introStart) / (turnDelay * 0.85));
         const easedIntro = 1 - Math.pow(1 - intro, 3);
-        paintCube(ctx, data, { move, size, fraction: 0, intro: easedIntro });
+        paintCube(ctx, data, { move, size, fraction: 0, intro: easedIntro, yaw, pitch });
         animationFrame = requestAnimationFrame(frame);
         return;
       }
@@ -235,11 +348,28 @@
       if (fraction >= 1) {
         previewAfterTurn = true;
         drawPreview();
+        if (autoplaying && solution) {
+          autoTimer = setTimeout(() => {
+            if (!autoplaying || !solution) return;
+            if (step + 1 < solution.moves.length) {
+              step++;
+              previewAfterTurn = false;
+              drawPreview();
+              renderSolution();
+              playTurn();
+            } else {
+              step = solution.moves.length;
+              stopAutoplay();
+              drawPreview();
+              renderSolution();
+            }
+          }, Math.round(320 / speed));
+        }
         return;
       }
       if (label.textContent !== playingLabel) label.textContent = playingLabel;
       const eased = easeInOutCubic(fraction);
-      paintCube(ctx, data, { move, size, fraction: eased, intro: 1 });
+      paintCube(ctx, data, { move, size, fraction: eased, intro: 1, yaw, pitch });
       animationFrame = requestAnimationFrame(frame);
     }
     animationFrame = requestAnimationFrame(frame);
@@ -354,7 +484,7 @@
         showResults();
         if (!reducedMotion.matches) playTurn();
       };
-      worker.postMessage({ id, size, stickers, scheme, example });
+      worker.postMessage({ id, size, stickers, scheme, example, shorter: size === 5 && Boolean(shorterMode?.checked) });
     } catch {
       fail();
     }
@@ -534,10 +664,21 @@
       return;
     }
     results.append(node('p', 'Keep the same top and front reference. Judge direction while looking straight at the face you’re turning.'));
+    let finishStart = -1;
+    if (size >= 4) {
+      let lastWide = -1;
+      solution.moves.forEach((m, idx) => {
+        if (typeof m !== 'string' && (m.from > 1 || m.to > 1)) lastWide = idx;
+      });
+      if (lastWide >= 0 && lastWide + 1 < total) finishStart = lastWide + 1;
+    }
     const list = node('div', '', 'move-list');
     list.setAttribute('aria-label', 'Solution moves');
+    if (finishStart > 0) list.append(node('div', 'Phase 1 · Centres & edge pairing (' + finishStart + ' moves)', 'phase-sep'));
     solution.moves.forEach((move, i) => {
-      const chip = button(notation(move), i < step ? 'done' : '', () => navigate(i, '.move-list button:nth-child(' + (i + 1) + ')'));
+      if (i === finishStart) list.append(node('div', 'Phase 2 · 3×3 finish (' + (total - finishStart) + ' moves)', 'phase-sep'));
+      const chip = button(notation(move), i < step ? 'done' : '', () => navigate(i, '.move-list button[data-step="' + i + '"]'));
+      chip.dataset.step = String(i);
       chip.setAttribute('aria-label', 'Move ' + (i + 1) + ', ' + turnText(move));
       if (i === step) chip.setAttribute('aria-current', 'step');
       list.append(chip);
@@ -550,11 +691,16 @@
     next.id = 'next';
     next.disabled = done;
     nav.append(back, next);
-    results.append(node('div', done ? 'All ' + total + ' moves complete' : 'Move ' + (step + 1) + ' of ' + total, 'turn-label'),
+    const turnLabel = node('div', done ? 'All ' + total + ' moves complete' : 'Move ' + (step + 1) + ' of ' + total, 'turn-label');
+    if (!done && finishStart > 0) {
+      turnLabel.append(node('span', step < finishStart ? 'Centres & edges' : '3×3 finish', 'phase-badge'));
+    }
+    results.append(turnLabel,
       node('p', done ? 'Check that each face on your cube is a solid colour.' : turnText(solution.moves[step])), nav, list);
   }
 
   function navigate(index, selector) {
+    stopAutoplay();
     cancelAnimationFrame(animationFrame);
     previewAfterTurn = false;
     step = index;
@@ -663,10 +809,60 @@
     drawResults();
   }
 
-  replay.addEventListener('click', playTurn);
-  canvas.addEventListener('click', () => {
-    if (solution?.moves[step]) playTurn();
+  replay.addEventListener('click', () => {
+    stopAutoplay();
+    playTurn();
   });
+  autoplayBtn?.addEventListener('click', () => {
+    if (!solution?.moves.length) return;
+    if (autoplaying) {
+      stopAutoplay();
+      return;
+    }
+    if (step >= solution.moves.length) step = 0;
+    autoplaying = true;
+    autoplayBtn.textContent = '⏸ Pause';
+    drawPreview();
+    renderSolution();
+    playTurn();
+  });
+
+  // Drag-to-orbit 3D camera on canvas (click without drag replays the current turn)
+  let drag = null;
+  let dragged = false;
+  canvas.addEventListener('pointerdown', event => {
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, yaw, pitch };
+    dragged = false;
+    canvas.setPointerCapture(event.pointerId);
+    canvas.classList.add('dragging');
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (Math.hypot(dx, dy) > 4) dragged = true;
+    if (!dragged) return;
+    yaw = drag.yaw + dx * 0.011;
+    pitch = Math.max(-1.15, Math.min(1.15, drag.pitch + dy * 0.011));
+    drawPreview();
+  });
+  function endDrag(event) {
+    if (!drag || event.pointerId !== drag.id) return;
+    drag = null;
+    canvas.classList.remove('dragging');
+    if (!dragged && solution?.moves[step]) {
+      stopAutoplay();
+      playTurn();
+    }
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  resetViewBtn?.addEventListener('click', () => {
+    yaw = paintCube.DEFAULT_YAW ?? 0.6907;
+    pitch = paintCube.DEFAULT_PITCH ?? 0.5529;
+    drawPreview();
+  });
+
   reducedMotion.addEventListener('change', () => {
     cancelAnimationFrame(animationFrame);
     drawPreview();
@@ -679,17 +875,228 @@
       tiles[index].focus();
     }
   });
-  byId('example').addEventListener('click', () => example(false));
+  byId('example').addEventListener('click', () => {
+    pushHistory();
+    example(false);
+  });
   byId('clear').addEventListener('click', () => {
-    stickers = Array(6 * perFace()).fill('');
+    pushHistory();
+    stickers = emptyStickers(size);
     resetResult();
     focusFace('F');
     draw();
   });
+  byId('fill-face')?.addEventListener('click', () => {
+    pushHistory();
+    const start = faces.indexOf(activeFace) * perFace();
+    for (let i = start; i < start + perFace(); i++) stickers[i] = selected;
+    resetResult();
+    draw();
+  });
+  byId('fill-solved')?.addEventListener('click', () => {
+    pushHistory();
+    const ref = size % 2 === 1 ? standard : scheme;
+    stickers = ref.flatMap(colour => Array(perFace()).fill(colour));
+    resetResult();
+    draw();
+  });
+  function performUndo() {
+    if (!undoStack.length) return;
+    redoStack.push(stickers.slice());
+    stickers = undoStack.pop();
+    resetResult();
+    draw();
+  }
+  function performRedo() {
+    if (!redoStack.length) return;
+    undoStack.push(stickers.slice());
+    stickers = redoStack.pop();
+    resetResult();
+    draw();
+  }
+  undoBtn?.addEventListener('click', performUndo);
+  redoBtn?.addEventListener('click', performRedo);
+
+  // Keyboard shortcuts for colour selection, undo/redo, and solution playback
+  document.addEventListener('keydown', event => {
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) performRedo(); else performUndo();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
+      event.preventDefault();
+      performRedo();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const upper = event.key.toUpperCase();
+    if (['W', 'Y', 'R', 'O', 'G', 'B'].includes(upper)) {
+      selected = upper;
+      drawPalette();
+      return;
+    }
+    if (event.key === '0' || event.key === 'Backspace' || event.key === 'Delete') {
+      selected = '';
+      drawPalette();
+      return;
+    }
+    if (solution?.moves.length) {
+      if (event.key === 'ArrowRight' && step < solution.moves.length) {
+        event.preventDefault();
+        navigate(step + 1, '#next');
+      } else if (event.key === 'ArrowLeft' && step > 0) {
+        event.preventDefault();
+        navigate(step - 1, '#previous');
+      } else if (event.key === ' ') {
+        event.preventDefault();
+        autoplayBtn?.click();
+      }
+    }
+  });
+
+  // Camera face scanner (getUserMedia + N×N grid sampling + HSV/RGB classification)
+  const scannerDialog = byId('scanner-dialog');
+  const scannerVideo = byId('scanner-video');
+  const scannerOverlay = byId('scanner-overlay');
+  const scannerStatus = byId('scanner-status');
+  const scannerTitle = byId('scanner-title');
+  const scannerHint = byId('scanner-hint');
+  let scannerStream = null;
+  let scannerFrame = 0;
+  let scannerDetected = [];
+  const sampleCanvas = document.createElement('canvas');
+  const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+  function classifyRgb(r, g, b) {
+    const rn = r / 255, gn = g / 255, bn = b / 255;
+    const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn), d = max - min;
+    const s = max === 0 ? 0 : d / max;
+    const v = max;
+    if (s < 0.24 && v > 0.52) return 'W';
+    let h = 0;
+    if (d !== 0) {
+      if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+      else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+      else h = ((rn - gn) / d + 4) * 60;
+    }
+    if (h >= 195 && h < 265) return 'B';
+    if (h >= 85 && h < 175) return 'G';
+    if (h >= 44 && h < 85) return 'Y';
+    if (h >= 14 && h < 44) return 'O';
+    return 'R';
+  }
+
+  function stopScanner() {
+    cancelAnimationFrame(scannerFrame);
+    scannerFrame = 0;
+    if (scannerStream) {
+      scannerStream.getTracks().forEach(track => track.stop());
+      scannerStream = null;
+    }
+    if (scannerVideo) scannerVideo.srcObject = null;
+    if (scannerDialog?.open) scannerDialog.close();
+  }
+
+  function drawScannerLoop() {
+    if (!scannerStream || !scannerOverlay || !scannerVideo) return;
+    const octx = scannerOverlay.getContext('2d');
+    const ow = scannerOverlay.width;
+    const oh = scannerOverlay.height;
+    octx.clearRect(0, 0, ow, oh);
+    const pad = Math.round(ow * 0.12);
+    const box = ow - pad * 2;
+    const cell = box / size;
+    const detected = [];
+    if (scannerVideo.readyState >= 2 && sampleCtx) {
+      const vw = scannerVideo.videoWidth;
+      const vh = scannerVideo.videoHeight;
+      const side = Math.min(vw, vh);
+      const sx = (vw - side) / 2;
+      const sy = (vh - side) / 2;
+      sampleCanvas.width = ow;
+      sampleCanvas.height = oh;
+      sampleCtx.drawImage(scannerVideo, sx, sy, side, side, 0, 0, ow, oh);
+      for (let row = 0; row < size; row++) {
+        for (let col = 0; col < size; col++) {
+          const cx = Math.round(pad + (col + 0.5) * cell);
+          const cy = Math.round(pad + (row + 0.5) * cell);
+          const half = Math.max(2, Math.floor(cell * 0.18));
+          const img = sampleCtx.getImageData(cx - half, cy - half, half * 2, half * 2).data;
+          let r = 0, g = 0, b = 0, count = 0;
+          for (let p = 0; p < img.length; p += 4) { r += img[p]; g += img[p + 1]; b += img[p + 2]; count++; }
+          detected.push(classifyRgb(r / count, g / count, b / count));
+        }
+      }
+      scannerDetected = detected;
+    }
+    octx.strokeStyle = 'rgba(202, 255, 115, 0.9)';
+    octx.lineWidth = 2;
+    octx.strokeRect(pad, pad, box, box);
+    for (let row = 0; row < size; row++) {
+      for (let col = 0; col < size; col++) {
+        const x = pad + col * cell;
+        const y = pad + row * cell;
+        octx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+        octx.lineWidth = 1;
+        octx.strokeRect(x, y, cell, cell);
+        const code = scannerDetected[row * size + col];
+        if (code) {
+          octx.fillStyle = colours[code][1];
+          octx.beginPath();
+          octx.arc(x + cell / 2, y + cell / 2, Math.max(6, cell * 0.18), 0, Math.PI * 2);
+          octx.fill();
+          octx.strokeStyle = '#090d16';
+          octx.lineWidth = 2;
+          octx.stroke();
+        }
+      }
+    }
+    scannerFrame = requestAnimationFrame(drawScannerLoop);
+  }
+
+  byId('scan-face')?.addEventListener('click', async () => {
+    if (!scannerDialog || !navigator.mediaDevices?.getUserMedia) {
+      if (scannerStatus) scannerStatus.textContent = 'Camera scanning requires a secure HTTPS browser with camera access.';
+      return;
+    }
+    const [above, right] = edgeGuides[activeFace];
+    if (scannerTitle) scannerTitle.textContent = 'Scan ' + names[activeFace] + ' (' + activeFace + ') face';
+    if (scannerHint) scannerHint.textContent = above + ' edge at the top, ' + right + ' edge on the right. Align the face inside the grid.';
+    if (scannerStatus) scannerStatus.textContent = 'Starting camera…';
+    scannerDetected = [];
+    scannerDialog.showModal();
+    try {
+      scannerStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      scannerVideo.srcObject = scannerStream;
+      if (scannerStatus) scannerStatus.textContent = 'Live preview ready. Tap Capture face when dots match.';
+      drawScannerLoop();
+    } catch {
+      if (scannerStatus) scannerStatus.textContent = 'Could not access the camera. Check browser permissions or enter colours manually.';
+    }
+  });
+  byId('scanner-capture')?.addEventListener('click', () => {
+    if (scannerDetected.length === perFace()) {
+      pushHistory();
+      const start = faces.indexOf(activeFace) * perFace();
+      for (let i = 0; i < perFace(); i++) stickers[start + i] = scannerDetected[i];
+      resetResult();
+      draw();
+    }
+    stopScanner();
+  });
+  byId('scanner-cancel')?.addEventListener('click', stopScanner);
+  byId('scanner-close')?.addEventListener('click', stopScanner);
+  scannerDialog?.addEventListener('cancel', stopScanner);
+
   sizeButtons.forEach(button => button.addEventListener('click', () => {
     const nextSize = Number(button.dataset.size);
     if (size === nextSize) return;
     drafts.set(size, { stickers, scheme, selected, activeFace });
+    undoStack.length = 0;
+    redoStack.length = 0;
     const wasBusy = busy;
     resetResult();
     if (wasBusy) {
@@ -698,7 +1105,7 @@
     }
     size = nextSize;
     const draft = drafts.get(size);
-    stickers = draft?.stickers ?? Array(6 * perFace()).fill('');
+    stickers = draft?.stickers ?? emptyStickers(size);
     scheme = draft?.scheme ?? standard.slice();
     selected = draft?.selected ?? 'W';
     schemeInputs.forEach((input, index) => { input.value = scheme[index]; });
@@ -706,6 +1113,7 @@
     document.body.dataset.cubeSize = String(size);
     net.style.setProperty('--cube-size', size);
     byId('scheme-details').hidden = size % 2 === 1;
+    if (shorterWrap) shorterWrap.hidden = size !== 5;
     facePicker.hidden = size === 2;
     net.setAttribute('aria-label', size > 2 ? 'Sticker grid for selected face' : 'Unfolded cube faces');
     byId('cube-size-title').textContent = size + '×' + size + ' cube.';
@@ -719,6 +1127,9 @@
   focusFace(activeFace);
   drawPalette();
   draw();
+  if (isSecureContext && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('isolation-sw.js', { scope: './' }).catch(() => {});
+  }
   let resume;
   try { resume = sessionStorage.getItem('cube-isolation-resume'); } catch {}
   if (resume) {

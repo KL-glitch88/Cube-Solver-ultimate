@@ -13,12 +13,17 @@ if (self.name !== 'em-pthread') {
     return NxNModel.applyPerm(stickers, model.moves[normalized].perm);
   };
 
-  function repairs(stickers, errors) {
+  function repairs(stickers, errors, marks = []) {
+    const seen = new Set();
     const candidates = [];
     const add = (label, next) => {
-      if (!validate(next).ok) return;
+      const key = next.join('');
+      if (seen.has(key) || !validate(next).ok) return false;
+      seen.add(key);
       const changes = next.flatMap((colour, i) => colour === stickers[i] ? [] : [i]);
-      if (changes.length) candidates.push({ label, next, changes });
+      if (!changes.length) return false;
+      candidates.push({ label, next, changes });
+      return true;
     };
     for (let face = 0; face < 6; face++) {
       let rotated = stickers.slice();
@@ -47,6 +52,34 @@ if (self.name !== 'em-pthread') {
         [next[a], next[b]] = [next[b], next[a]];
         add('Reorient the ' + NxNModel.EDGE_C[edge] + ' edge', next);
       });
+    }
+    // Single-sticker typo repair when counts are off by ±1
+    const counts = {};
+    for (const c of stickers) counts[c] = (counts[c] || 0) + 1;
+    const extra = Object.keys(counts).filter(c => counts[c] === 26);
+    const missing = Object.keys(NxNModel.COLORS).filter(c => (counts[c] || 0) === 24);
+    if (extra.length === 1 && missing.length === 1 && Object.values(counts).filter(n => n !== 25).length <= 2) {
+      let found = 0;
+      for (let i = 0; i < stickers.length && found < 6; i++) {
+        if (stickers[i] !== extra[0]) continue;
+        const next = stickers.slice();
+        next[i] = missing[0];
+        if (add('Correct 1 sticker', next)) found++;
+      }
+    }
+    // Two-sticker swap repair among flagged positions
+    const uniqueMarks = [...new Set(marks)];
+    if (!candidates.length && uniqueMarks.length >= 2 && uniqueMarks.length <= 24) {
+      let found = 0;
+      for (let i = 0; i < uniqueMarks.length && found < 6; i++) {
+        for (let j = i + 1; j < uniqueMarks.length && found < 6; j++) {
+          const a = uniqueMarks[i], b = uniqueMarks[j];
+          if (stickers[a] === stickers[b]) continue;
+          const next = stickers.slice();
+          [next[a], next[b]] = [next[b], next[a]];
+          if (add('Swap 2 stickers', next)) found++;
+        }
+      }
     }
     return candidates;
   }
@@ -104,7 +137,7 @@ if (self.name !== 'em-pthread') {
       }
       const report = validate(stickers);
       if (!report.ok) {
-        self.postMessage({ id, stickers, errors: responseErrors(report, stickers), repairs: repairs(stickers, report.errors) });
+        self.postMessage({ id, stickers, errors: responseErrors(report, stickers), repairs: repairs(stickers, report.errors, report.marks) });
         return;
       }
       if (NxNModel.isSolved(5, stickers)) {
@@ -145,7 +178,9 @@ if (self.name !== 'em-pthread') {
           }
         },
       });
-      module.callMain(['5', '-f', '-o', '-t', '1', '--fast']);
+      const args = ['5', '-f', '-o', '-t', '1'];
+      if (!data.shorter) args.push('--fast');
+      module.callMain(args);
     } catch (error) {
       console.error(error);
       fail();
