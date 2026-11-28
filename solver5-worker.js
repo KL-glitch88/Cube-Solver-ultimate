@@ -59,18 +59,18 @@ if (self.name !== 'em-pthread') {
       'v.twist': 'twisted-corner', 'v.flip': 'flipped-edge', 'v.parity': 'parity',
     };
     return report.issues.filter(issue => issue.k !== 'v.hint').map(issue => {
-      const { k, p } = issue;
+      const { k, p, ids } = issue;
       if (k === 'v.countMoreN' || k === 'v.countLessN' || k === 'v.missing') {
         return { code: 'colour-count', colour: p.color, count: p.n ?? 0, expected: 25 };
       }
       if (k === 'v.centerOrbit') {
-        return { code: 'centre-orbit', colour: p.color, count: p.n, expected: p.per };
+        return { code: 'centre-orbit', colour: p.color, count: p.n, expected: p.per, facelets: ids };
       }
       if (k === 'v.dupCenter') {
         return { code: 'duplicate-centre-colour', colour: p.color,
           facelets: Array.from({ length: 6 }, (_, f) => f * 25 + 12).filter(i => stickers[i] === p.color) };
       }
-      return { code: mapping[k] ?? 'unknown-colour', facelets: report.marks };
+      return { code: mapping[k] ?? 'unknown-colour', facelets: ids };
     });
   }
 

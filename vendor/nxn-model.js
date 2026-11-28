@@ -239,7 +239,7 @@
   function validate(n, state, opts) {
     opts = opts || {};
     var nn = n * n, N = 6 * nn, issues = [], errors = [], marks = [], i;
-    function I(k, p, ids) { issues.push({ k: k, p: p || {} }); errors.push(k); if (ids) marks.push.apply(marks, ids); }
+    function I(k, p, ids) { issues.push({ k: k, p: p || {}, ids: ids ? ids.slice() : [] }); errors.push(k); if (ids) marks.push.apply(marks, ids); }
     function fail() { return { ok: false, issues: issues, errors: errors, marks: marks }; }
     var nb = 0; for (i = 0; i < N; i++) if (!state[i]) nb++;
     if (nb) { I('v.unpainted', { n: nb }); return fail(); }

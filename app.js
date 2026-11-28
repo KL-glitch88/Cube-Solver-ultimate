@@ -400,7 +400,7 @@
     };
     const largeChipTitle = label => {
       const cornerMatch = label.match(/^Reorient the (.+) corner$/);
-      if (cornerMatch) return cornerChipByLabel[cornerMatch[1]] ?? label;
+      if (cornerMatch) return cornerChipByLabel[cornerMatch[1]] ?? cornerMatch[1];
       const edgeMatch = label.match(/^Reorient the (.+) edge$/);
       if (edgeMatch) return edgeMatch[1];
       const entryMatch = label.match(/^([URFDLB]) face · rotate entry (\d+°) clockwise$/);
@@ -416,7 +416,8 @@
       const prefix = error.code === 'duplicate-centre-colour' && colour && locations
         ? colour + ' (' + locations + ')'
         : colour || locations || errorLabels[error.code] || 'Layout check';
-      const detail = (error.code === 'colour-count' || error.code === 'centre-orbit') ? error.count + ' stickers entered, ' + error.expected + ' expected.'
+      const detail = error.code === 'colour-count' ? error.count + ' stickers entered, ' + error.expected + ' expected.'
+        : error.code === 'centre-orbit' ? error.count + ' centre stickers entered, ' + error.expected + ' expected in that centre group.'
         : error.code === 'centre-count' ? error.count + ' centre stickers entered, 4 expected.'
         : descriptions[error.code] ?? 'Check the sticker colours.';
       listItem(list, prefix + ' ·', detail);
