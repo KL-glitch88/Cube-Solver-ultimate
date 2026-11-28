@@ -410,7 +410,9 @@
     }
     if (id !== requestId || !busy) return;
     drafts.set(size, { stickers, scheme, selected, activeFace });
-    sessionStorage.setItem('cube-isolation-resume', JSON.stringify({ drafts: [...drafts], example }));
+    sessionStorage.setItem('cube-isolation-resume', JSON.stringify({
+      drafts: [...drafts], example, shorter: Boolean(shorterMode?.checked),
+    }));
     location.reload();
   }
 
@@ -964,6 +966,8 @@
   const scannerStatus = byId('scanner-status');
   const scannerTitle = byId('scanner-title');
   const scannerHint = byId('scanner-hint');
+  const scannerCapture = byId('scanner-capture');
+  let scannerRequest = 0;
   let scannerStream = null;
   let scannerFrame = 0;
   let scannerDetected = [];
@@ -990,6 +994,7 @@
   }
 
   function stopScanner() {
+    scannerRequest++;
     cancelAnimationFrame(scannerFrame);
     scannerFrame = 0;
     if (scannerStream) {
@@ -1031,6 +1036,7 @@
         }
       }
       scannerDetected = detected;
+      scannerCapture.disabled = false;
     }
     octx.strokeStyle = 'rgba(202, 255, 115, 0.9)';
     octx.lineWidth = 2;
@@ -1058,26 +1064,34 @@
   }
 
   byId('scan-face')?.addEventListener('click', async () => {
-    if (!scannerDialog || !navigator.mediaDevices?.getUserMedia) {
-      if (scannerStatus) scannerStatus.textContent = 'Camera scanning requires a secure HTTPS browser with camera access.';
-      return;
-    }
     const [above, right] = edgeGuides[activeFace];
     if (scannerTitle) scannerTitle.textContent = 'Scan ' + names[activeFace] + ' (' + activeFace + ') face';
     if (scannerHint) scannerHint.textContent = above + ' edge at the top, ' + right + ' edge on the right. Align the face inside the grid.';
     if (scannerStatus) scannerStatus.textContent = 'Starting camera…';
     scannerDetected = [];
+    scannerCapture.disabled = true;
     scannerDialog.showModal();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      scannerStatus.textContent = 'Camera scanning requires a secure HTTPS browser with camera access.';
+      return;
+    }
+    const request = ++scannerRequest;
     try {
-      scannerStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-      scannerVideo.srcObject = scannerStream;
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      if (request !== scannerRequest || !scannerDialog.open) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      scannerStream = stream;
+      scannerVideo.srcObject = stream;
       if (scannerStatus) scannerStatus.textContent = 'Live preview ready. Tap Capture face when dots match.';
       drawScannerLoop();
     } catch {
+      if (request !== scannerRequest || !scannerDialog.open) return;
       if (scannerStatus) scannerStatus.textContent = 'Could not access the camera. Check browser permissions or enter colours manually.';
     }
   });
-  byId('scanner-capture')?.addEventListener('click', () => {
+  scannerCapture.addEventListener('click', () => {
     if (scannerDetected.length === perFace()) {
       pushHistory();
       const start = faces.indexOf(activeFace) * perFace();
@@ -1140,6 +1154,7 @@
       const initialDraft = drafts.get(size);
       if (initialDraft) ({ stickers, scheme, selected, activeFace } = initialDraft);
       document.querySelector('[data-size="5"]').click();
+      if (shorterMode) shorterMode.checked = Boolean(data.shorter);
       if (crossOriginIsolated) checkLargeCube(data.example);
       else {
         isolationFailed = true;

@@ -178,8 +178,9 @@ if (self.name !== 'em-pthread') {
           }
         },
       });
-      const args = ['5', '-f', '-o', '-t', '1'];
-      if (!data.shorter) args.push('--fast');
+      const args = ['5', '-f', '-o', '-t', '1', '--fast'];
+      // Compare complete solutions at beam widths 1, 2, and 4 using the bundled tables.
+      if (data.shorter) args.push('-2', '--whole', '-b', '4');
       module.callMain(args);
     } catch (error) {
       console.error(error);

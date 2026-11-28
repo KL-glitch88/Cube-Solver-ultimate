@@ -55,6 +55,10 @@ function apply(state, token) {
   }
   const solved = modelAPI.solvedState(5);
   assert.equal((await check(solved)).moves.length, 0);
+  const shorter = await check([], { example: 'scrambled', shorter: true });
+  assert.ok(shorter.moves?.length, 'The shorter search must solve a scrambled 5×5 with the bundled tables');
+  assert.ok(modelAPI.isSolved(5, shorter.states.at(-1)));
+  console.log('Shorter 5×5 search solved the example in ' + shorter.moves.length + ' moves');
   const badCount = solved.slice();
   badCount[0] = 'R';
   assert.equal((await check(badCount)).errors[0].code, 'colour-count');

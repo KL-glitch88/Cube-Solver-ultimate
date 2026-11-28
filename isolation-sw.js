@@ -1,5 +1,7 @@
 // Service worker for Cross-Origin Isolation + offline PWA caching of app shell and 5x5 assets.
-const CACHE_NAME = 'cube-solver-v1';
+const scope = new URL(self.registration.scope);
+const CACHE_PREFIX = 'cube-solver:' + scope.pathname + ':';
+const CACHE_NAME = CACHE_PREFIX + 'v1';
 const APP_SHELL = [
   './', 'index.html', 'styles.css', 'cube.js', 'cube-view.js', 'app.js',
   'solver4-worker.js', 'solver5-worker.js', 'vendor/nxn-model.js',
@@ -22,7 +24,9 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+    caches.keys().then(keys => Promise.all(keys
+      .filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+      .map(key => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -32,8 +36,8 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') return;
   const url = new URL(request.url);
-  const isSameOrigin = url.origin === self.location.origin;
-  const isImmutableSolverAsset = isSameOrigin && url.pathname.includes('/vendor/gullicube/');
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
+  const isImmutableSolverAsset = url.pathname.startsWith(scope.pathname + 'vendor/gullicube/');
 
   if (isImmutableSolverAsset) {
     event.respondWith(
@@ -50,16 +54,16 @@ self.addEventListener('fetch', event => {
 
   event.respondWith(
     fetch(request).then(response => {
-      if (isSameOrigin && response.ok) {
+      if (response.ok) {
         const clone = response.clone();
         caches.open(CACHE_NAME).then(cache => cache.put(request, clone)).catch(() => {});
       }
       return withIsolation(response);
     }).catch(async () => {
-      const cached = await caches.match(request);
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(request);
       if (cached) return withIsolation(cached);
       throw new Error('Network unavailable');
     }),
   );
 });
-
