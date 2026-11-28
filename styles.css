@@ -90,3 +90,10 @@ footer{display:flex;justify-content:space-between;gap:8px;padding:19px 0 26px;co
   .face-by-face .editor-grid { grid-template-columns: minmax(0, 1fr); }
   .face-by-face .net { max-width: 228px; }
 }
+
+@media (max-width: 460px) {
+  .bar-inner { height: auto; min-height: 54px; flex-wrap: wrap; gap: 10px; padding-block: 10px; }
+  .cube-types { margin-left: auto; }
+}
+
+body[data-cube-size="5"] .net { max-width: 280px; }

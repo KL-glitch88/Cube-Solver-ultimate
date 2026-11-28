@@ -16,6 +16,9 @@
   const drafts = new Map();
   let size = 2;
   let worker;
+  let workerSize;
+  let progressMessage = '';
+  let isolationFailed = false;
   let requestId = 0;
   let busy = false;
   let busyStart = 0;
@@ -62,6 +65,12 @@
 
   function resetResult() {
     cancelAnimationFrame(animationFrame);
+    if (busy && workerSize === 5) {
+      worker?.terminate();
+      worker = undefined;
+    }
+    progressMessage = '';
+    isolationFailed = false;
     clearInterval(busyTimer);
     busyTimer = 0;
     requestId++;
@@ -166,7 +175,7 @@
       tile.classList.toggle('flag', flags.has(index));
       tile.setAttribute('aria-label', names[faces[Math.floor(index / perFace())]] + ' ' + positionLabel(index % perFace()) + ', ' + (colour ? colours[colour][0] : 'empty'));
     });
-    const duplicate = size !== 3 && new Set(scheme).size !== 6;
+    const duplicate = size % 2 === 0 && new Set(scheme).size !== 6;
     byId('solve').disabled = duplicate || busy;
     byId('scheme-error').textContent = duplicate ? 'Choose each reference colour once.' : '';
   }
@@ -247,6 +256,34 @@
     }
   }
 
+  async function prepareIsolation(example, id) {
+    if (!isSecureContext || !('serviceWorker' in navigator)) throw new Error('Isolation is unavailable');
+    progressMessage = 'Preparing the 5×5 solver…';
+    drawResults();
+    await navigator.serviceWorker.register('isolation-sw.js', { scope: './' });
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          navigator.serviceWorker.removeEventListener('controllerchange', changed);
+          reject(new Error('Service worker did not activate'));
+        }, 10000);
+        function changed() {
+          if (!navigator.serviceWorker.controller) return;
+          clearTimeout(timeout);
+          navigator.serviceWorker.removeEventListener('controllerchange', changed);
+          resolve();
+        }
+        navigator.serviceWorker.addEventListener('controllerchange', changed);
+        changed();
+      });
+    }
+    if (id !== requestId || !busy) return;
+    drafts.set(size, { stickers, scheme, selected, activeFace });
+    sessionStorage.setItem('cube-isolation-resume', JSON.stringify({ drafts: [...drafts], example }));
+    location.reload();
+  }
+
   function checkLargeCube(example) {
     const id = ++requestId;
     busy = true;
@@ -262,11 +299,20 @@
       clearInterval(busyTimer);
       busyTimer = 0;
       busy = false;
+      if (workerSize === 5) {
+        worker?.terminate();
+        worker = undefined;
+      }
       solveFailed = true;
       draw();
     };
     try {
-      worker ??= new Worker('solver4-worker.js');
+      if (worker && (workerSize === 5) !== (size === 5)) {
+        worker.terminate();
+        worker = undefined;
+      }
+      worker ??= new Worker(size === 5 ? 'solver5-worker.js' : 'solver4-worker.js');
+      workerSize = size;
       worker.onerror = () => {
         worker.terminate();
         worker = undefined;
@@ -275,7 +321,25 @@
       worker.onmessageerror = worker.onerror;
       worker.onmessage = ({ data }) => {
         if (data.id !== requestId) return;
+        if (data.progress) {
+          progressMessage = data.progress;
+          drawResults();
+          return;
+        }
+        if (data.needsIsolation) {
+          worker.terminate();
+          worker = undefined;
+          prepareIsolation(example, id).catch(() => {
+            isolationFailed = true;
+            fail();
+          });
+          return;
+        }
         if (data.failed) return fail();
+        if (workerSize === 5) {
+          worker.terminate();
+          worker = undefined;
+        }
         clearInterval(busyTimer);
         busyTimer = 0;
         busy = false;
@@ -298,7 +362,7 @@
 
   function renderLargeDiagnosis() {
     results.replaceChildren(status('Impossible layout', true), node('h3', 'Check the ' + sizeLabel() + ' sticker layout'));
-    results.append(node('p', size === 3
+    results.append(node('p', size % 2 === 1
       ? 'Compare the entries with your cube. The six centre stickers define the colours of its solved faces.'
       : 'Compare the entries with your cube and check the selected colour scheme. The four centres of a colour can be on different faces in a scramble.'));
     const list = node('ul', '', 'result-faults');
@@ -309,6 +373,7 @@
       'twisted-corner': 'The corners have a combined twist that normal turns cannot undo.',
       'invalid-edge': 'These two colours cannot form an edge in this centre layout.',
       'duplicate-edge': 'This edge colour pair appears more than once.',
+      'centre-orbit': 'A centre-piece group has the wrong number of this colour.',
       'invalid-wing': 'These two stickers cannot form an edge piece in this colour scheme.',
       'duplicate-wing': 'This edge piece repeats an orientation and colour pair already entered.',
       'flipped-edge': 'An edge piece cannot be flipped in isolation on this cube.',
@@ -345,13 +410,13 @@
     const location = index => names[faces[Math.floor(index / perFace())]] + ' ' + positionLabel(index % perFace());
     for (const error of report.errors) {
       const faceIndex = faces.indexOf(error.face);
-      const fallbackColour = size === 3 && faceIndex >= 0 ? stickers[faceIndex * 9 + 4] : scheme[faceIndex];
+      const fallbackColour = size % 2 === 1 && faceIndex >= 0 ? stickers[faceIndex * perFace() + Math.floor(perFace() / 2)] : scheme[faceIndex];
       const colour = colours[error.colour ?? fallbackColour]?.[0];
       const locations = error.facelets?.length ? error.facelets.map(location).join(' / ') : '';
       const prefix = error.code === 'duplicate-centre-colour' && colour && locations
         ? colour + ' (' + locations + ')'
         : colour || locations || errorLabels[error.code] || 'Layout check';
-      const detail = error.code === 'colour-count' ? error.count + ' stickers entered, ' + error.expected + ' expected.'
+      const detail = (error.code === 'colour-count' || error.code === 'centre-orbit') ? error.count + ' stickers entered, ' + error.expected + ' expected.'
         : error.code === 'centre-count' ? error.count + ' centre stickers entered, 4 expected.'
         : descriptions[error.code] ?? 'Check the sticker colours.';
       listItem(list, prefix + ' ·', detail);
@@ -578,12 +643,16 @@
       const failedCopy = location.protocol === 'file:'
         ? 'This solver needs to run over HTTP. Serve this folder locally or open the published website.'
         : 'Your colours are still entered. Try Check & solve again.';
-      results.replaceChildren(node('h3', heading), node('p', busy ? busyCopy : failedCopy));
+      results.replaceChildren(node('h3', heading), node('p', busy ? progressMessage || (size === 5
+        ? '5×5 solves can take longer and use around 600 MB of memory. Keep this page open, or choose Clear to stop.'
+        : busyCopy) : isolationFailed
+        ? 'This browser could not prepare the 5×5 solver. Try the HTTPS site in a recent Chrome browser.'
+        : failedCopy));
       return;
     }
     if (report && !report.missing) return size > 2 ? renderLargeDiagnosis() : renderDiagnosis();
     const heading = report ? 'Add the remaining ' + report.missing + (report.missing === 1 ? ' sticker' : ' stickers') : 'Ready when you are';
-    results.replaceChildren(node('h3', heading), node('p', 'Enter all ' + stickers.length + ' stickers to check the layout and get the turns.'));
+    results.replaceChildren(node('h3', heading), node('p', 'Enter all ' + stickers.length + ' stickers to check the layout and get the turns.' + (size === 5 ? ' Each fixed centre defines a face colour. Solving can use around 600 MB of memory.' : '')));
     results.append(button('Try a twisted-corner example', 'text-button demo-link', () => example(true)));
   }
 
@@ -633,8 +702,9 @@
     selected = draft?.selected ?? 'W';
     schemeInputs.forEach((input, index) => { input.value = scheme[index]; });
     document.body.classList.toggle('face-by-face', size > 2);
+    document.body.dataset.cubeSize = String(size);
     net.style.setProperty('--cube-size', size);
-    byId('scheme-details').hidden = size === 3;
+    byId('scheme-details').hidden = size % 2 === 1;
     facePicker.hidden = size === 2;
     net.setAttribute('aria-label', size > 2 ? 'Sticker grid for selected face' : 'Unfolded cube faces');
     byId('cube-size-title').textContent = size + '×' + size + ' cube.';
@@ -648,4 +718,25 @@
   focusFace(activeFace);
   drawPalette();
   draw();
+  let resume;
+  try { resume = sessionStorage.getItem('cube-isolation-resume'); } catch {}
+  if (resume) {
+    sessionStorage.removeItem('cube-isolation-resume');
+    try {
+      const data = JSON.parse(resume);
+      for (const [cubeSize, draft] of data.drafts) drafts.set(cubeSize, draft);
+      const initialDraft = drafts.get(size);
+      if (initialDraft) ({ stickers, scheme, selected, activeFace } = initialDraft);
+      document.querySelector('[data-size="5"]').click();
+      if (crossOriginIsolated) checkLargeCube(data.example);
+      else {
+        isolationFailed = true;
+        solveFailed = true;
+        drawResults();
+      }
+    } catch {
+      resetResult();
+      draw();
+    }
+  }
 })();
