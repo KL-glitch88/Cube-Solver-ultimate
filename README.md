@@ -4,7 +4,7 @@ A static 2×2, 3×3 and 4×4 Rubik's Cube solver with animated turns and diagnos
 
 ## Test locally
 
-Serve the repository over HTTP, for example with `python -m http.server 8000`, and open `http://localhost:8000`. Select a cube size in the header, then choose **Try an example** and **Replay turn**. Select **Try a twisted-corner example** to check the diagnostics. The 3×3 and 4×4 solvers share a web worker and prepares its search tables on the first nontrivial solve.
+Serve the repository over HTTP, for example with `python -m http.server 8000`, and open `http://localhost:8000`. Select a cube size in the header, then choose **Try an example** and **Replay turn**. Select **Try a twisted-corner example** to check the diagnostics. The 3×3 and 4×4 solvers share a web worker, which prepares its search tables on the first nontrivial solve.
 
 ## Work in Codex and Antigravity
 

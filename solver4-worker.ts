@@ -11,6 +11,7 @@ import { createReductionSolver } from '../upstream/packages/solver-ts/src/four/r
 
 let solve: ReturnType<typeof createReductionSolver> | undefined;
 let solveThree: ReturnType<typeof createTwoPhaseSolver> | undefined;
+const getThreeSolver = () => (solveThree ??= createTwoPhaseSolver(buildTwoPhaseTables()));
 const exampleTurns = [
   { face: 'R', from: 1, to: 2, turns: 1 },
   { face: 'U', from: 1, to: 1, turns: 1 },
@@ -79,9 +80,10 @@ function checkThree(stickers: string[]) {
   }
   const solved = centres.map(colour => colour.repeat(9)).join('');
   let input = stickers.join('');
-  const turns = input === solved ? [] : (solveThree ??= createTwoPhaseSolver(buildTwoPhaseTables()))(
-    parsed.value, { timeLimitMs: 500 },
-  ).moves?.map(({ face, turns }) => ({ face, from: 1, to: 1, turns }));
+  const turns = input === solved ? [] : (
+    getThreeSolver()(parsed.value, { timeLimitMs: 500 }).moves
+    ?? getThreeSolver()(parsed.value, { timeLimitMs: 5000 }).moves
+  )?.map(({ face, turns }) => ({ face, from: 1, to: 1, turns }));
   if (!turns) throw new Error('No 3×3 solution was returned');
   const states = [stickers];
   for (const turn of turns) {
@@ -129,7 +131,7 @@ self.onmessage = ({ data }) => {
     }
     const solid = FACES.every((_, i) => new Set(input.slice(i * 16, i * 16 + 16)).size === 1);
     const turns = solid ? [] : (solve ??= createReductionSolver(
-      buildReductionTables(), buildEdgePairing(), createTwoPhaseSolver(buildTwoPhaseTables()),
+      buildReductionTables(), buildEdgePairing(), getThreeSolver(),
     ))(parsed.value).moves;
     if (!turns) throw new Error('No solution was returned');
     const states = [stickers];

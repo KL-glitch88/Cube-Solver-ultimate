@@ -212,7 +212,18 @@
       const height = minDiameter;
       const radius = height / 2;
       ctx.beginPath();
-      ctx.roundRect(cx - width / 2, cy - height / 2, width, height, radius);
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(cx - width / 2, cy - height / 2, width, height, radius);
+      } else {
+        const x = cx - width / 2;
+        const y = cy - height / 2;
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + width, y, x + width, y + height, radius);
+        ctx.arcTo(x + width, y + height, x, y + height, radius);
+        ctx.arcTo(x, y + height, x, y, radius);
+        ctx.arcTo(x, y, x + width, y, radius);
+        ctx.closePath();
+      }
       ctx.fillStyle = 'rgba(15, 22, 34, 0.94)';
       ctx.fill();
       ctx.lineWidth = 2.4;
@@ -323,7 +334,7 @@
         drawRoundedQuad(ctx, borderQuad, 0.06, null, `rgba(202, 255, 115, ${borderAlpha})`, completed ? 3 : 4.2);
 
         // 3D curved arrow lying in the plane of the turning face
-        const sweep = (quarterTurns === 2 ? 1.38 : 1.08) * Math.PI * Math.max(0.25, intro);
+        const sweep = (Math.abs(quarterTurns) === 2 ? 1.38 : 1.08) * Math.PI * Math.max(0.25, intro);
         const startTheta = dir > 0 ? -Math.PI * 0.72 : -Math.PI * 0.28;
         const endTheta = startTheta + dir * sweep;
         const radius = 0.54;

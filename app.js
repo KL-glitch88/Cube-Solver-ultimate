@@ -344,7 +344,9 @@
     };
     const location = index => names[faces[Math.floor(index / perFace())]] + ' ' + positionLabel(index % perFace());
     for (const error of report.errors) {
-      const colour = colours[error.colour ?? scheme[faces.indexOf(error.face)]]?.[0];
+      const faceIndex = faces.indexOf(error.face);
+      const fallbackColour = size === 3 && faceIndex >= 0 ? stickers[faceIndex * 9 + 4] : scheme[faceIndex];
+      const colour = colours[error.colour ?? fallbackColour]?.[0];
       const locations = error.facelets?.length ? error.facelets.map(location).join(' / ') : '';
       const prefix = error.code === 'duplicate-centre-colour' && colour && locations
         ? colour + ' (' + locations + ')'
@@ -445,7 +447,7 @@
   function turnText(move) {
     if (typeof move !== 'string') {
       const face = names[move.face].toLowerCase();
-      const layers = move.from === 1 && move.to === 4 ? 'the whole cube'
+      const layers = move.from === 1 && move.to === size ? 'the whole cube'
         : move.from === 1 && move.to === 1 ? 'the outer ' + face + ' layer'
         : move.from === move.to ? 'only layer ' + move.from + ' from the ' + face + ' face'
         : 'layers ' + move.from + ' to ' + move.to + ' from the ' + face + ' face together';
@@ -493,7 +495,7 @@
     drawPreview();
     renderSolution();
     const target = results.querySelector(selector);
-    (target.disabled ? results.querySelector(step ? '#previous' : '#next') : target)?.focus({ preventScroll: true });
+    (target?.disabled ? results.querySelector(step ? '#previous' : '#next') : target)?.focus({ preventScroll: true });
     if (solution.moves[step]) showResults();
     if (!reducedMotion.matches) playTurn();
   }
