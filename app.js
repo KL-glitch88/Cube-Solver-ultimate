@@ -13,6 +13,7 @@
   const playSpeed = byId('play-speed');
   const resetViewBtn = byId('reset-view');
   const viewFacesEl = byId('view-faces');
+  const issuePreview = byId('issue-preview');
   const shorterWrap = byId('shorter-wrap');
   const shorterMode = byId('shorter-mode');
   const undoBtn = byId('undo');
@@ -59,6 +60,8 @@
   let report = null;
   let alternatives = [];
   let choice = 0;
+  let selectedIssue = null;
+  let showingCorrection = false;
   let solution = null;
   let step = 0;
   let animationFrame = 0;
@@ -119,6 +122,8 @@
     solution = null;
     alternatives = [];
     choice = 0;
+    selectedIssue = null;
+    showingCorrection = false;
     step = 0;
   }
 
@@ -208,8 +213,18 @@
     );
   }
 
+  function previewRepair() {
+    if (!selectedIssue) return alternatives[choice];
+    return showingCorrection ? selectedIssue.repair : undefined;
+  }
+
+  function previewFlags() {
+    return previewRepair()?.changes ?? selectedIssue?.facelets ?? report?.flags
+      ?? report?.faults?.flatMap(fault => Cube.corners[fault.slot]) ?? [];
+  }
+
   function drawEntry() {
-    const flags = new Set(alternatives[choice]?.changes ?? report?.flags ?? report?.faults?.flatMap(fault => Cube.corners[fault.slot]) ?? []);
+    const flags = new Set(previewFlags());
     const count = stickers.filter(Boolean).length;
     const expectedPerColour = perFace();
     const progress = node('progress');
@@ -263,10 +278,11 @@
 
   function drawPreview() {
     const nextMove = solution?.moves[step];
-    const repair = alternatives[choice];
+    const repair = previewRepair();
     const data = solution ? solution.states[step + Number(previewAfterTurn)] : repair?.next ?? stickers;
     const label = nextMove ? (previewAfterTurn ? 'After move ' : 'Before move ') + (step + 1) : 'Solved';
-    byId('preview-label').textContent = solution ? label : repair ? 'Suggested layout' : busy ? 'Checking…' : 'Live entry';
+    byId('preview-label').textContent = solution ? label : repair ? 'Suggested layout'
+      : selectedIssue ? 'Selected issue' : busy ? 'Checking…' : 'Live entry';
     if (playbackBar) playbackBar.hidden = !nextMove || !ctx;
     replay.hidden = !nextMove || !ctx;
     replay.textContent = reducedMotion.matches ? (previewAfterTurn ? 'Show before turn' : 'Show after turn') : '↻ Replay turn';
@@ -287,7 +303,7 @@
     if (!ctx) return;
     const demo = size === 2 && !solution && !repair && stickers.every(c => !c);
     const visual = demo ? ['W', 'G', 'Y', 'W', 'B', 'R', 'O', 'Y', 'G', 'R', 'B', 'G'] : data;
-    const flags = repair?.changes ?? report?.flags ?? report?.faults?.flatMap(fault => Cube.corners[fault.slot]) ?? [];
+    const flags = previewFlags();
     paintCube(ctx, visual, { move: nextMove, size, completed: previewAfterTurn, flags, yaw, pitch });
     if (demo) canvas.setAttribute('aria-label', 'Illustration of a scrambled 2×2 cube');
   }
@@ -384,6 +400,124 @@
       const destination = solution?.moves[step] ? canvas.closest('.preview') : results;
       destination.scrollIntoView({ block: 'start', behavior: 'instant' });
     }
+  }
+
+  const faceAt = index => faces[Math.floor(index / perFace())];
+  const stickerLocation = index => names[faceAt(index)] + ' ' + positionLabel(index % perFace());
+
+  function aimPreview(targetFaces) {
+    if (!targetFaces.length) return;
+    const direction = [0, 0, 0];
+    for (const face of targetFaces) {
+      Cube.vectors[face][0].forEach((value, axis) => { direction[axis] += value; });
+    }
+    if (direction.every(value => value === 0)) {
+      aimPreview(targetFaces.slice(0, 1));
+      return;
+    }
+    const [x, y, z] = direction;
+    const hasSide = x !== 0 || z !== 0;
+    yaw = hasSide ? Math.atan2(x, z) : paintCube.DEFAULT_YAW;
+    pitch = y ? Math.sign(y) * (hasSide ? 0.55 : 1.1) : 0.25;
+  }
+
+  function diagnosisItem(list, title, detail, { facelets = [], colour, guidance, groupByFace = false } = {}) {
+    const index = list.children.length;
+    const issue = { title, detail, facelets, colour, guidance, groupByFace, index };
+    const item = node('li');
+    const control = button('', 'issue-button', () => {
+      const relevant = alternatives.find(repair => repair.changes.some(sticker => colour
+        ? stickers[sticker] === colour || repair.next[sticker] === colour : facelets.includes(sticker)));
+      // A correction can resolve a reported piece by changing its reference centres.
+      selectedIssue = { ...issue, repair: relevant ?? alternatives[0] };
+      showingCorrection = false;
+      const target = [...new Set((facelets.length ? facelets : selectedIssue.repair?.changes ?? []).map(faceAt))];
+      aimPreview(target);
+      draw();
+      issuePreview.querySelector('h3').focus({ preventScroll: true });
+      canvas.closest('.preview').scrollIntoView({ block: 'start' });
+    });
+    control.setAttribute('aria-pressed', String(selectedIssue?.index === index));
+    control.setAttribute('aria-controls', 'issue-preview cube-view');
+    control.append(node('strong', title), document.createTextNode(' · ' + detail));
+    item.append(control);
+    list.append(item);
+  }
+
+  function drawIssuePreview() {
+    issuePreview.hidden = !selectedIssue;
+    if (!selectedIssue) {
+      issuePreview.replaceChildren();
+      return;
+    }
+    const { index, title, detail, facelets, guidance, repair, groupByFace } = selectedIssue;
+    const heading = node('h3', title);
+    heading.id = 'issue-title';
+    heading.tabIndex = -1;
+    issuePreview.replaceChildren(heading, node('p', detail), node('p', guidance));
+    const visibleStickers = showingCorrection ? repair.changes : facelets;
+    const targetFaces = [...new Set(visibleStickers.map(faceAt))];
+    if (targetFaces.length > 1) {
+      const controls = node('div', '', 'issue-actions');
+      controls.setAttribute('role', 'group');
+      controls.setAttribute('aria-label', 'Show a face in the preview');
+      for (const face of targetFaces) {
+        controls.append(button(names[face], 'secondary', () => {
+          aimPreview([face]);
+          focusFace(face);
+          drawPreview();
+        }));
+      }
+      issuePreview.append(controls);
+    }
+    if (visibleStickers.length) {
+      const details = node('ul', '', 'changes');
+      if (groupByFace && !showingCorrection) {
+        for (const face of targetFaces) {
+          const count = facelets.filter(sticker => faceAt(sticker) === face).length;
+          listItem(details, names[face], count + (count === 1 ? ' sticker' : ' stickers'));
+        }
+      } else {
+        for (const sticker of visibleStickers) {
+          const entered = colours[stickers[sticker]]?.[0] ?? 'Empty';
+          const label = showingCorrection ? entered + ' → ' + colours[repair.next[sticker]][0] : entered;
+          listItem(details, stickerLocation(sticker), label);
+        }
+      }
+      issuePreview.append(details);
+    }
+    const actions = node('div', '', 'issue-actions');
+    if (visibleStickers.length) {
+      actions.append(button('Edit highlighted stickers', 'text-button', () => {
+        const sticker = visibleStickers.find(position => faceAt(position) === activeFace) ?? visibleStickers[0];
+        focusFace(faceAt(sticker));
+        tiles[sticker].focus();
+      }));
+    }
+    if (repair) {
+      const compare = button(showingCorrection ? 'Show entered colours' : 'Show suggested colours', 'secondary', () => {
+        showingCorrection = !showingCorrection;
+        const target = showingCorrection || !facelets.length ? repair.changes : facelets;
+        aimPreview([...new Set(target.map(faceAt))]);
+        drawEntry();
+        drawPreview();
+        drawIssuePreview();
+        issuePreview.querySelector('.issue-compare').focus({ preventScroll: true });
+      });
+      compare.classList.add('issue-compare');
+      actions.append(compare);
+      if (showingCorrection) {
+        actions.append(button('Apply suggestion & solve', 'primary', () => {
+          pushHistory();
+          stickers = repair.next.slice();
+          runCheck();
+        }));
+      }
+    }
+    actions.append(button('Back to issues', 'text-button', () => {
+      results.querySelectorAll('.issue-button')[index]?.focus();
+    }));
+    issuePreview.append(actions);
   }
 
   async function prepareIsolation(example, id) {
@@ -520,6 +654,21 @@
       'duplicate-centre-colour': 'Centre colours',
       'unknown-colour': 'Sticker colour',
     };
+    const guidance = {
+      'invalid-corner': 'Compare all three highlighted stickers on this corner with the same piece on your cube.',
+      'mirrored-corner': 'Check the order of these three stickers around the physical corner. If several corners are flagged, first check the centre colours and the top edge you used for each face.',
+      'duplicate-corner': 'Find the two corners with these colours in the entry and compare both with the physical pieces.',
+      'twisted-corner': 'Compare the colour order on the physical corners. Use a suggested orientation if you can identify a corner that was twisted.',
+      'invalid-edge': 'Check both stickers on the highlighted edge against the same physical piece and its adjoining faces.',
+      'duplicate-edge': 'Compare the repeated edge pair with your cube and re-enter any colour that differs.',
+      'invalid-wing': 'Compare both stickers on the highlighted wing edge. Check which side of the middle edge it sits on.',
+      'duplicate-wing': 'Compare the repeated wing edge with its physical position on either side of the middle edge.',
+      'centre-orbit': 'Compare the indicated centre pieces with your cube, checking which row and column each belongs to.',
+      'flipped-edge': 'Compare both sides of each middle edge. Use a suggested orientation if you can identify the flipped piece.',
+      'parity': 'Check that each face was entered with the indicated top edge. Then compare the edge and corner locations with your cube for swapped pieces.',
+      'duplicate-centre-colour': 'Check the fixed centres on the faces shown and correct the one that differs from your cube.',
+      'unknown-colour': 'Compare the highlighted stickers against the six colours used by your cube.',
+    };
     const cornerChipByLabel = {
       'top right front': 'URF',
       'top front left': 'UFL',
@@ -539,12 +688,12 @@
       if (entryMatch) return names[entryMatch[1]] + ' (' + entryMatch[1] + ') · ' + entryMatch[2];
       return label;
     };
-    const location = index => names[faces[Math.floor(index / perFace())]] + ' ' + positionLabel(index % perFace());
     for (const error of report.errors) {
       const faceIndex = faces.indexOf(error.face);
       const fallbackColour = size % 2 === 1 && faceIndex >= 0 ? stickers[faceIndex * perFace() + Math.floor(perFace() / 2)] : scheme[faceIndex];
-      const colour = colours[error.colour ?? fallbackColour]?.[0];
-      const locations = error.facelets?.length ? error.facelets.map(location).join(' / ') : '';
+      const colourCode = error.colour ?? fallbackColour;
+      const colour = colours[colourCode]?.[0];
+      const locations = error.facelets?.map(stickerLocation).join(' / ') ?? '';
       const prefix = error.code === 'duplicate-centre-colour' && colour && locations
         ? colour + ' (' + locations + ')'
         : colour || locations || errorLabels[error.code] || 'Layout check';
@@ -552,7 +701,22 @@
         : error.code === 'centre-orbit' ? error.count + ' centre stickers entered, ' + error.expected + ' expected in that centre group.'
         : error.code === 'centre-count' ? error.count + ' centre stickers entered, 4 expected.'
         : descriptions[error.code] ?? 'Check the sticker colours.';
-      listItem(list, prefix + ' ·', detail);
+      const totalCount = error.code === 'colour-count';
+      const centreCount = error.code === 'centre-count';
+      const positions = error.facelets ?? (totalCount || centreCount ? stickers.flatMap((sticker, index) => {
+        const row = Math.floor(index % perFace() / size);
+        const column = index % size;
+        const isCentre = row > 0 && row < size - 1 && column > 0 && column < size - 1;
+        return sticker === colourCode && (totalCount || isCentre) ? [index] : [];
+      }) : []);
+      diagnosisItem(list, prefix, detail, {
+        facelets: positions,
+        colour: colourCode,
+        groupByFace: totalCount,
+        guidance: guidance[error.code] ?? (totalCount || centreCount
+          ? 'Use the face buttons to review where this colour was entered. Compare those faces with your cube to find the missing or extra entries.'
+          : 'Check the listed positions and the way each face is oriented against your cube.'),
+      });
     }
     results.append(list);
     const repair = alternatives[choice];
@@ -568,6 +732,8 @@
       alternatives.forEach((candidate, index) => {
         const option = button(largeChipTitle(candidate.label), '', () => {
           choice = index;
+          selectedIssue = null;
+          showingCorrection = false;
           draw();
           results.querySelector('.candidate-list [aria-pressed=true]')?.focus({ preventScroll: true });
         });
@@ -587,7 +753,7 @@
         : 'If you know this piece was twisted, use your cube maker’s instructions to reseat it in the orientation below. Avoid forcing the piece. Other corners may also be valid candidates.'));
     const changes = node('ul', '', 'changes');
     for (const index of repair.changes) {
-      listItem(changes, location(index) + ' ·', colours[stickers[index]][0] + ' → ' + colours[repair.next[index]][0]);
+      listItem(changes, stickerLocation(index) + ' ·', colours[stickers[index]][0] + ' → ' + colours[repair.next[index]][0]);
     }
     const actions = node('div', '', 'repair-actions');
     actions.append(button(isEntryRepair ? 'Correct the entry & solve' : 'Use this layout & solve', 'secondary', () => {
@@ -733,9 +899,24 @@
     results.replaceChildren(status('Impossible layout', true), node('h3', twistsOnly ? 'Corner twist mismatch' : 'Check the stickers and corners'));
     results.append(node('p', 'Recheck the face directions, sticker positions and colour scheme against your cube.'));
     const faults = node('ul', '', 'result-faults');
-    for (const [colour, count] of badCounts) listItem(faults, colours[colour][0] + ' ·', count + ' entered, 4 expected.');
-    for (const fault of report.faults) listItem(faults, Cube.cornerLabels[fault.slot] + ' ·', fault.type);
-    if (twistsOnly) listItem(faults, 'Corner orientation ·', 'The corners have a combined twist that normal face turns cannot undo.');
+    for (const [colour, count] of badCounts) {
+      diagnosisItem(faults, colours[colour][0], count + ' entered, 4 expected.', {
+        colour,
+        facelets: stickers.flatMap((sticker, index) => sticker === colour ? [index] : []),
+        guidance: 'Compare the highlighted entries with the physical cube to find the missing or extra colour.',
+      });
+    }
+    for (const fault of report.faults) {
+      diagnosisItem(faults, Cube.cornerLabels[fault.slot], fault.type, {
+        facelets: Cube.corners[fault.slot],
+        guidance: 'Compare the colours and their order on this corner with the same physical piece. Check the selected colour scheme if multiple corners are flagged.',
+      });
+    }
+    if (twistsOnly) {
+      diagnosisItem(faults, 'Corner orientation', 'The corners have a combined twist that normal face turns cannot undo.', {
+        guidance: 'Compare the corners with your physical cube to identify a twisted piece. Review the suggested orientation or use the options below to compare other corners.',
+      });
+    }
     if (faults.children.length) results.append(faults);
     const repair = alternatives[choice];
     if (!repair) return;
@@ -748,6 +929,8 @@
           candidate.changes.length + ' stickers · ' + (i + 1);
       const option = button(title, '', () => {
         choice = i;
+        selectedIssue = null;
+        showingCorrection = false;
         draw();
         results.querySelector('.candidate-list [aria-pressed=true]')?.focus({ preventScroll: true });
       });
@@ -808,6 +991,7 @@
   function draw() {
     drawEntry();
     drawPreview();
+    drawIssuePreview();
     drawResults();
   }
 
@@ -844,7 +1028,7 @@
     const dy = event.clientY - drag.y;
     if (Math.hypot(dx, dy) > 4) dragged = true;
     if (!dragged) return;
-    yaw = drag.yaw + dx * 0.011;
+    yaw = drag.yaw - dx * 0.011;
     pitch = Math.max(-1.15, Math.min(1.15, drag.pitch + dy * 0.011));
     drawPreview();
   });
