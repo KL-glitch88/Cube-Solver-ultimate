@@ -4,10 +4,23 @@
   const { faces, vectors, colours } = Cube;
   const W = 720;
   const H = 490;
-  const positionInView = ([x, y, z]) => [351 + 98 * x - 81 * z, 218 - 95 * y + 40 * x + 43 * z];
-  const cameraDepth = ([x, y, z]) => 7695 * x + 7454 * y + 9310 * z;
-  const facingCamera = normal => cameraDepth(normal) > 0;
-  const cubiesBySize = new Map([2, 3, 4].map(size => {
+  const DEFAULT_YAW = 0.6907;
+  const DEFAULT_PITCH = 0.5529;
+  function makeCamera(yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const dir = [sy * cp, sp, cy * cp];
+    const positionInView = ([x, y, z]) => {
+      const x1 = x * cy - z * sy;
+      const z1 = x * sy + z * cy;
+      const y2 = y * cp - z1 * sp;
+      return [351 + 127 * x1, 218 - 115 * y2];
+    };
+    const cameraDepth = ([x, y, z]) => x * dir[0] + y * dir[1] + z * dir[2];
+    const facingCamera = normal => cameraDepth(normal) > 0;
+    return { dir, positionInView, cameraDepth, facingCamera };
+  }
+  const cubiesBySize = new Map([2, 3, 4, 5].map(size => {
     const coords = Array.from({ length: size }, (_, index) => (2 * index + 1) / size - 1);
     return [size, coords.flatMap(x => coords.flatMap(y => coords.map(z => [x, y, z])))];
   }));
@@ -56,7 +69,11 @@
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   }
 
-  function paint(ctx, state, { move, size = 2, fraction = 0, intro = 1, completed = false, flags = [] } = {}) {
+  function paint(ctx, state, {
+    move, size = 2, fraction = 0, intro = 1, completed = false,
+    flags = [], yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH, correction, corrected = false,
+  } = {}) {
+    const { dir: camDir, positionInView, cameraDepth, facingCamera } = makeCamera(yaw, pitch);
     const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
     if (ctx.canvas.width !== Math.round(W * dpr) || ctx.canvas.height !== Math.round(H * dpr)) {
       ctx.canvas.width = Math.round(W * dpr);
@@ -82,6 +99,10 @@
     const angle = fraction * quarterTurns * Math.PI / 2;
     const lift = activeTurn ? Math.sin(fraction * Math.PI) * 0.045 : 0;
     const gap = 0.022;
+    const swaps = correction && flags.length >= 2 && flags.length <= 3
+      && new Set(flags.map(index => state[index])).size === flags.length
+      && flags.every(from => flags.some(to => correction.next[to] === state[from]));
+    const markerPositions = new Map();
 
     // Floor shadow with subtle breathing response during turns
     const shadowScale = 1 + (activeTurn ? Math.sin(fraction * Math.PI) * 0.04 : 0);
@@ -159,6 +180,12 @@
 
         // Pure bright sticker fill with dark bevel outline
         drawRoundedQuad(ctx, stickerQuad, 0.15, baseHex, '#0a0f1d', 1.8);
+        if (correction && state[index] !== correction.next[index]) {
+          ctx.save();
+          ctx.globalAlpha = correction.fraction;
+          drawRoundedQuad(ctx, stickerQuad, 0.15, colours[correction.next[index]][1], '#0a0f1d', 1.8);
+          ctx.restore();
+        }
 
         // Subtle neutral specular sheen that preserves 100% of yellow/orange hue separation
         if (colourCode) {
@@ -182,8 +209,10 @@
           const dotRadius = size === 2 ? 6 : size === 3 ? 5 : 4;
           const dotStroke = size === 2 ? 2.2 : size === 3 ? 1.8 : 1.6;
           drawRoundedQuad(ctx, stickerQuad, 0.15, null, '#090d16', outerWidth);
-          drawRoundedQuad(ctx, stickerQuad, 0.15, null, '#ff389c', innerWidth);
+          const changed = corrected || correction?.fraction >= 0.8;
+          drawRoundedQuad(ctx, stickerQuad, 0.15, null, changed ? '#caff73' : '#ff389c', innerWidth);
           const [cx, cy] = uv(0.5, 0.5);
+          if (swaps) markerPositions.set(index, [cx, cy]);
           ctx.beginPath();
           ctx.arc(cx, cy, dotRadius, 0, Math.PI * 2);
           ctx.fillStyle = '#090d16';
@@ -202,6 +231,34 @@
       })
       .sort((a, b) => a.depth - b.depth);
     for (const { pos, rotating } of visible) drawCubie(pos, rotating);
+
+    // Trace the entered colours between their positions for swaps and corner cycles.
+    if (markerPositions.size >= 2 && correction.fraction > 0 && correction.fraction < 1) {
+      const progress = correction.fraction;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, progress * 7, (1 - progress) * 7);
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const [from, [x1, y1]] of markerPositions) {
+        const to = flags.find(index => correction.next[index] === state[from]);
+        if (!markerPositions.has(to)) continue;
+        const [x2, y2] = markerPositions.get(to);
+        const arc = Math.sin(Math.PI * progress) * 0.42;
+        const x = x1 + (x2 - x1) * progress - (y2 - y1) * arc;
+        const y = y1 + (y2 - y1) * progress + (x2 - x1) * arc;
+        ctx.beginPath();
+        ctx.arc(x, y, 14, 0, Math.PI * 2);
+        ctx.fillStyle = colours[state[from]][1];
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#090d16';
+        ctx.stroke();
+        ctx.fillStyle = '#090d16';
+        ctx.fillText(state[from], x, y);
+      }
+      ctx.restore();
+    }
 
     function drawMoveBadge(cx, cy, text, alpha = 1) {
       ctx.save();
@@ -268,7 +325,7 @@
           const rotatedSide = turnPoint(sideNormal, axis, angle);
           const sideDepth = cameraDepth(rotatedSide);
           if (sideDepth <= 0) continue;
-          const fade = Math.min(1, sideDepth / 1800);
+          const fade = Math.min(1, sideDepth / 0.13);
           const tangent = turnPoint(sideNormal, axis, dir * Math.PI / 2);
           const band = [
             slicePoint(sideNormal, tangent, a0, -1),
@@ -311,7 +368,11 @@
         }
 
         if (!hasVisibleOuterCap) {
-          const badge3d = [1.12, 1.12, 1.12];
+          const badge3d = [
+            camDir[0] >= 0 ? 1.12 : -1.12,
+            camDir[1] >= 0 ? 1.12 : -1.12,
+            camDir[2] >= 0 ? 1.12 : -1.12,
+          ];
           badge3d[axis] = aMid + lift * sign;
           const [bx, by] = positionInView(badge3d);
           drawMoveBadge(bx, by, moveLabel, completed ? 0.9 : 1);
@@ -394,5 +455,11 @@
     ctx.restore();
   }
 
+  paint.DEFAULT_YAW = DEFAULT_YAW;
+  paint.DEFAULT_PITCH = DEFAULT_PITCH;
+  paint.visibleFaces = (yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH) => {
+    const { facingCamera } = makeCamera(yaw, pitch);
+    return faces.filter(face => facingCamera(vectors[face][0]));
+  };
   globalThis.paintCube = paint;
 })();

@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: |
+          node --check cube.js
+          node --check cube-view.js
+          node --check app.js
+          node --check solver4-worker.js
+          node --check solver5-worker.js
+          node --check isolation-sw.js
+          node --check vendor/nxn-model.js
+      - name: Run 5x5 turn endpoint tests
+        run: node tests/turns5.cjs
+      - name: Run 2x2, 3x3, 4x4, and 5x5 regression tests
+        run: node tests/all.cjs
+      - name: Run 5x5 WASM solver tests
+        run: node tests/solver5.cjs

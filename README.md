@@ -1,6 +1,6 @@
 # Cube Solver
 
-A static 2×2, 3×3 and 4×4 Rubik's Cube solver with animated turns and diagnostics for impossible layouts.
+A static 2×2, 3×3, 4×4 and 5×5 Rubik's Cube solver with animated turns and diagnostics for impossible layouts.
 
 ## Test locally
 
@@ -23,3 +23,15 @@ To rebuild, check out that commit in a sibling folder called `upstream`. With es
 ```sh
 esbuild solver4-worker.ts --bundle --platform=browser --target=es2022 --minify --alias:@cube/core=../upstream/packages/cube-core/src/index.ts --alias:@cube/solver-contracts=../upstream/packages/solver-contracts/src/index.ts --outfile=solver4-worker.js
 ```
+
+## 5×5 engine and hosting
+
+5×5 uses Tomas Rokicki's [gullicube](https://github.com/rokicki/gullicube) under MPL-2.0, compiled to WebAssembly. The unmodified build and fast-mode tables are included in `vendor/gullicube`. Its notice includes source commit and build instructions. The sticker model is from [Nei Chen's Cube Solver Lab](https://github.com/neichen/cube-solver) at commit `1e8fa85acd1012e0a7d01616990e7be39ba21028`, with the MIT licence included as `vendor/LICENSE-nxn-model.txt`.
+
+The first 5×5 solve loads about 1.3 MB of engine and data files. Fast mode needs around 600 MB of memory. Shorter mode tries several searches with the same bundled tables and keeps the shortest solution it finds. A worker keeps the editor responsive, and Clear cancels a solve. The worker is terminated after each result to release its memory. All returned moves are applied to the sticker model and checked for six solid faces before playback.
+
+Netlify reads `_headers` to enable WebAssembly threads. On GitHub Pages, the first nontrivial 5×5 solve may reload once to enable isolation through `isolation-sw.js`. The reload retains sticker drafts and the shorter-mode setting. A recent browser with service workers, cross-origin isolation and SharedArrayBuffer is required. The service worker caches app files for offline use, including solver data after the first download. For local testing, serve over localhost with the same headers, or use the one-time service-worker setup.
+
+5×5 validation checks the colour totals, fixed centres, corner and edge combinations and orientations, wing edges, and centre colour counts within piece groups. It can suggest single-face entry rotations, a corner reorientation, or a middle-edge reorientation when that edit passes validation. Recheck every suggestion against the physical cube. These checks identify structural inconsistencies and do not establish what happened to the physical cube.
+
+Run `node tests/solver5.cjs` for three 60-turn random scrambles and diagnostic checks, and `node tests/turns5.cjs` for 90 turn-animation endpoints.

@@ -21,14 +21,19 @@ const exampleTurns = [
   { face: 'B', from: 1, to: 2, turns: 1 },
 ] as const;
 
-function corrections(input: string, size: number, codes: readonly string[]) {
+function corrections(input: string, size: number, codes: readonly string[], marks: readonly number[] = []) {
   const perFace = size * size;
   const corners = size === 3 ? CORNER_FACELETS : CORNER_FACELETS_4;
+  const seen = new Set<string>();
   const candidates: { label: string; next: string[]; changes: number[] }[] = [];
   const add = (label: string, next: string[]) => {
-    if (!(size === 3 ? parseFacelets(next) : parseFacelets4(next.join(''))).ok) return;
+    const key = next.join('');
+    if (seen.has(key) || !(size === 3 ? parseFacelets(next) : parseFacelets4(key)).ok) return false;
+    seen.add(key);
     const changes = next.flatMap((colour, index) => colour === input[index] ? [] : [index]);
-    if (changes.length) candidates.push({ label, next, changes });
+    if (!changes.length) return false;
+    candidates.push({ label, next, changes });
+    return true;
   };
   for (const [face, letter] of FACES.entries()) {
     const offset = face * perFace;
@@ -59,6 +64,35 @@ function corrections(input: string, size: number, codes: readonly string[]) {
       add('Reorient the ' + EDGES[edge] + ' edge', next);
     }
   }
+  // Single-sticker typo repair when counts are off by ±1
+  const counts: Record<string, number> = {};
+  for (const ch of input) counts[ch] = (counts[ch] ?? 0) + 1;
+  const palette = size === 3 ? [...new Set(FACES.map((_, f) => input[f * 9 + 4]))] : [...FACES];
+  const extra = palette.filter(c => (counts[c] ?? 0) === perFace + 1);
+  const missing = palette.filter(c => (counts[c] ?? 0) === perFace - 1);
+  if (extra.length === 1 && missing.length === 1 && palette.filter(c => (counts[c] ?? 0) !== perFace).length === 2) {
+    let found = 0;
+    for (let i = 0; i < input.length && found < 6; i++) {
+      if (input[i] !== extra[0]) continue;
+      const next = [...input];
+      next[i] = missing[0];
+      if (add('Correct 1 sticker', next)) found++;
+    }
+  }
+  // Two-sticker swap repair among flagged positions
+  const uniqueMarks = [...new Set(marks)];
+  if (!candidates.length && uniqueMarks.length >= 2 && uniqueMarks.length <= 24) {
+    let found = 0;
+    for (let i = 0; i < uniqueMarks.length && found < 6; i++) {
+      for (let j = i + 1; j < uniqueMarks.length && found < 6; j++) {
+        const a = uniqueMarks[i], b = uniqueMarks[j];
+        if (input[a] === input[b]) continue;
+        const next = [...input];
+        [next[a], next[b]] = [next[b], next[a]];
+        if (add('Swap 2 stickers', next)) found++;
+      }
+    }
+  }
   return candidates;
 }
 
@@ -76,7 +110,10 @@ function checkThree(stickers: string[]) {
       };
       return error;
     });
-    return { stickers, errors, repairs: corrections(stickers.join(''), 3, errors.map(error => error.code)) };
+    return {
+      stickers, errors,
+      repairs: corrections(stickers.join(''), 3, errors.map(error => error.code), errors.flatMap(error => 'facelets' in error && error.facelets ? error.facelets : [])),
+    };
   }
   const solved = centres.map(colour => colour.repeat(9)).join('');
   let input = stickers.join('');
@@ -124,8 +161,10 @@ self.onmessage = ({ data }) => {
     const stickers = [...input].map(decode);
     const parsed = parseFacelets4(input);
     if (!parsed.ok) {
-      const repairs = corrections(input, 4, parsed.errors.map(error => error.code))
-        .map(repair => ({ ...repair, next: repair.next.map(decode) }));
+      const repairs = corrections(
+        input, 4, parsed.errors.map(error => error.code),
+        parsed.errors.flatMap(error => 'facelets' in error && error.facelets ? error.facelets : []),
+      ).map(repair => ({ ...repair, next: repair.next.map(decode) }));
       self.postMessage({ id, stickers, errors: parsed.errors, repairs });
       return;
     }
