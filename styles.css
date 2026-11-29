@@ -161,6 +161,8 @@ body[data-cube-size="5"] .net { max-width: 280px; }
 .issue-preview p { margin: 6px 0; color: var(--muted); font-size: 13px; }
 .issue-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .issue-actions button { min-height: 44px; }
+.corner-swap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.corner-swap select { min-height: 44px; padding: 6px 10px; border: 1px solid #455372; border-radius: 8px; background: #242d41; color: var(--text); font: inherit; }
 @media (max-width: 700px) {
   .issue-preview { padding: 12px; }
 }

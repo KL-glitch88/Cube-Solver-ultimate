@@ -65,6 +65,7 @@
   let solution = null;
   let step = 0;
   let animationFrame = 0;
+  let repairFrame = 0;
   let previewAfterTurn = false;
 
   function emptyStickers(cubeSize) {
@@ -106,6 +107,7 @@
   function resetResult() {
     stopAutoplay();
     cancelAnimationFrame(animationFrame);
+    stopRepairPlayback();
     if (busy && workerSize === 5) {
       worker?.terminate();
       worker = undefined;
@@ -215,7 +217,11 @@
 
   function previewRepair() {
     if (!selectedIssue) return alternatives[choice];
-    return showingCorrection ? selectedIssue.repair : undefined;
+    return showingCorrection ? issueCorrection() : undefined;
+  }
+
+  function issueCorrection() {
+    return selectedIssue.repair ?? selectedIssue.swaps?.[selectedIssue.swap];
   }
 
   function previewFlags() {
@@ -276,13 +282,14 @@
     byId('scheme-error').textContent = duplicate ? 'Choose each reference colour once.' : '';
   }
 
-  function drawPreview() {
+  function drawPreview({ data: playbackData, flags: playbackFlags, caption } = {}) {
     const nextMove = solution?.moves[step];
     const repair = previewRepair();
-    const data = solution ? solution.states[step + Number(previewAfterTurn)] : repair?.next ?? stickers;
+    const data = playbackData ?? (solution ? solution.states[step + Number(previewAfterTurn)] : repair?.next ?? stickers);
     const label = nextMove ? (previewAfterTurn ? 'After move ' : 'Before move ') + (step + 1) : 'Solved';
-    byId('preview-label').textContent = solution ? label : repair ? 'Suggested layout'
-      : selectedIssue ? 'Selected issue' : busy ? 'Checking…' : 'Live entry';
+    byId('preview-label').textContent = caption ?? (solution ? label
+      : repair ? (selectedIssue && !selectedIssue.repair ? 'Corner comparison' : 'Suggested layout')
+        : selectedIssue ? 'Selected issue' : busy ? 'Checking…' : 'Live entry');
     if (playbackBar) playbackBar.hidden = !nextMove || !ctx;
     replay.hidden = !nextMove || !ctx;
     replay.textContent = reducedMotion.matches ? (previewAfterTurn ? 'Show before turn' : 'Show after turn') : '↻ Replay turn';
@@ -303,8 +310,10 @@
     if (!ctx) return;
     const demo = size === 2 && !solution && !repair && stickers.every(c => !c);
     const visual = demo ? ['W', 'G', 'Y', 'W', 'B', 'R', 'O', 'Y', 'G', 'R', 'B', 'G'] : data;
-    const flags = previewFlags();
-    paintCube(ctx, visual, { move: nextMove, size, completed: previewAfterTurn, flags, yaw, pitch });
+    paintCube(ctx, visual, {
+      move: nextMove, size, completed: previewAfterTurn, flags: playbackFlags ?? previewFlags(), yaw, pitch,
+      corrected: showingCorrection,
+    });
     if (demo) canvas.setAttribute('aria-label', 'Illustration of a scrambled 2×2 cube');
   }
 
@@ -421,15 +430,94 @@
     pitch = y ? Math.sign(y) * (hasSide ? 0.55 : 1.1) : 0.25;
   }
 
-  function diagnosisItem(list, title, detail, { facelets = [], colour, guidance, groupByFace = false } = {}) {
+  function stopRepairPlayback() {
+    cancelAnimationFrame(repairFrame);
+    repairFrame = 0;
+  }
+
+  function refreshIssuePreview(focusSelector) {
+    drawEntry();
+    drawPreview();
+    drawIssuePreview();
+    if (focusSelector) issuePreview.querySelector(focusSelector)?.focus({ preventScroll: true });
+  }
+
+  function playRepair() {
+    stopRepairPlayback();
+    const correction = issueCorrection();
+    const correctionFaces = [...new Set(correction.changes.map(faceAt))];
+    const comparisonFaces = selectedIssue.repair ? correctionFaces : selectedIssue.facelets.map(faceAt);
+    const finish = () => {
+      repairFrame = 0;
+      showingCorrection = true;
+      const replayFocused = document.activeElement === issuePreview.querySelector('.issue-replay');
+      refreshIssuePreview(replayFocused ? '.issue-replay' : undefined);
+    };
+    aimPreview(comparisonFaces);
+    canvas.closest('.preview').scrollIntoView({ block: 'start' });
+    if (reducedMotion.matches || !ctx) {
+      finish();
+      return;
+    }
+
+    if (showingCorrection) {
+      showingCorrection = false;
+      refreshIssuePreview('.issue-replay');
+    }
+    const axes = new Set(correctionFaces.map(face => Cube.vectors[face][0].findIndex(Boolean)));
+    const groups = axes.size === correctionFaces.length ? [correction.changes]
+      : correctionFaces.map(face => correction.changes.filter(index => faceAt(index) === face));
+    let data = stickers.slice();
+    function playGroup(groupIndex) {
+      const flags = groups[groupIndex];
+      const next = data.slice();
+      for (const index of flags) next[index] = correction.next[index];
+      if (groups.length > 1) aimPreview([faceAt(flags[0])]);
+      const caption = groups.length === 1 ? 'Entered colours' : 'Change ' + (groupIndex + 1) + ' of ' + groups.length;
+      drawPreview({ data, flags, caption });
+      const start = performance.now();
+      function frame(now) {
+        const elapsed = now - start;
+        const fraction = Math.max(0, Math.min(1, (elapsed - 500) / 1050));
+        paintCube(ctx, data, { size, yaw, pitch, flags, correction: { next, fraction } });
+        if (elapsed < 1900) {
+          repairFrame = requestAnimationFrame(frame);
+        } else if (groupIndex + 1 < groups.length) {
+          data = next;
+          playGroup(groupIndex + 1);
+        } else {
+          finish();
+        }
+      }
+      repairFrame = requestAnimationFrame(frame);
+    }
+    playGroup(0);
+  }
+
+  function mirroredCornerSwaps(facelets) {
+    return [[0, 1], [0, 2], [1, 2]].map(pair => {
+      const changes = pair.map(index => facelets[index]);
+      const [a, b] = changes;
+      const next = stickers.slice();
+      [next[a], next[b]] = [next[b], next[a]];
+      return { changes, next };
+    });
+  }
+
+  function diagnosisItem(list, title, detail, { facelets = [], colour, guidance, groupByFace = false, mirrored = false } = {}) {
     const index = list.children.length;
     const issue = { title, detail, facelets, colour, guidance, groupByFace, index };
     const item = node('li');
     const control = button('', 'issue-button', () => {
+      stopRepairPlayback();
       const relevant = alternatives.find(repair => repair.changes.some(sticker => colour
         ? stickers[sticker] === colour || repair.next[sticker] === colour : facelets.includes(sticker)));
       // A correction can resolve a reported piece by changing its reference centres.
       selectedIssue = { ...issue, repair: relevant ?? alternatives[0] };
+      if (mirrored && facelets.length === 3 && !selectedIssue.repair) {
+        selectedIssue.swaps = mirroredCornerSwaps(facelets);
+        selectedIssue.swap = 0;
+      }
       showingCorrection = false;
       const target = [...new Set((facelets.length ? facelets : selectedIssue.repair?.changes ?? []).map(faceAt))];
       aimPreview(target);
@@ -450,19 +538,46 @@
       issuePreview.replaceChildren();
       return;
     }
-    const { index, title, detail, facelets, guidance, repair, groupByFace } = selectedIssue;
+    const { index, title, detail, facelets, guidance, repair, groupByFace, swaps, swap } = selectedIssue;
+    const correction = issueCorrection();
     const heading = node('h3', title);
     heading.id = 'issue-title';
     heading.tabIndex = -1;
     issuePreview.replaceChildren(heading, node('p', detail), node('p', guidance));
-    const visibleStickers = showingCorrection ? repair.changes : facelets;
-    const targetFaces = [...new Set(visibleStickers.map(faceAt))];
+    if (swaps) {
+      const select = node('select');
+      select.id = 'corner-swap';
+      swaps.forEach(({ changes }, option) => select.add(new Option(
+        changes.map(position => names[faceAt(position)]).join(' ↔ '), option,
+      )));
+      select.value = String(swap);
+      select.addEventListener('change', () => {
+        stopRepairPlayback();
+        selectedIssue.swap = Number(select.value);
+        showingCorrection = false;
+        aimPreview(facelets.map(faceAt));
+        refreshIssuePreview('#corner-swap');
+      });
+      const label = node('label', 'Compare a pair', 'corner-swap');
+      label.htmlFor = select.id;
+      label.append(select);
+      issuePreview.append(node('p', 'Each example swaps two entered colours on this corner. Use it to compare with your cube and edit any entries that differ.'), label);
+    }
+    if (correction) {
+      const playback = node('div', '', 'issue-actions');
+      playback.append(button(reducedMotion.matches ? 'Show colour changes' : '▶ Watch colour changes',
+        'primary issue-replay', playRepair));
+      issuePreview.append(playback);
+    }
+    const visibleStickers = showingCorrection ? correction.changes : facelets;
+    const targetFaces = [...new Set((swaps ? facelets : visibleStickers).map(faceAt))];
     if (targetFaces.length > 1) {
       const controls = node('div', '', 'issue-actions');
       controls.setAttribute('role', 'group');
       controls.setAttribute('aria-label', 'Show a face in the preview');
       for (const face of targetFaces) {
         controls.append(button(names[face], 'secondary', () => {
+          stopRepairPlayback();
           aimPreview([face]);
           focusFace(face);
           drawPreview();
@@ -480,7 +595,7 @@
       } else {
         for (const sticker of visibleStickers) {
           const entered = colours[stickers[sticker]]?.[0] ?? 'Empty';
-          const label = showingCorrection ? entered + ' → ' + colours[repair.next[sticker]][0] : entered;
+          const label = showingCorrection ? entered + ' → ' + colours[correction.next[sticker]][0] : entered;
           listItem(details, stickerLocation(sticker), label);
         }
       }
@@ -489,24 +604,26 @@
     const actions = node('div', '', 'issue-actions');
     if (visibleStickers.length) {
       actions.append(button('Edit highlighted stickers', 'text-button', () => {
+        if (repairFrame) {
+          stopRepairPlayback();
+          drawPreview();
+        }
         const sticker = visibleStickers.find(position => faceAt(position) === activeFace) ?? visibleStickers[0];
         focusFace(faceAt(sticker));
         tiles[sticker].focus();
       }));
     }
-    if (repair) {
-      const compare = button(showingCorrection ? 'Show entered colours' : 'Show suggested colours', 'secondary', () => {
+    if (correction) {
+      const compare = button(showingCorrection ? 'Show entered colours' : swaps ? 'Show comparison' : 'Show suggested colours', 'secondary', () => {
+        stopRepairPlayback();
         showingCorrection = !showingCorrection;
-        const target = showingCorrection || !facelets.length ? repair.changes : facelets;
+        const target = swaps ? facelets : showingCorrection || !facelets.length ? correction.changes : facelets;
         aimPreview([...new Set(target.map(faceAt))]);
-        drawEntry();
-        drawPreview();
-        drawIssuePreview();
-        issuePreview.querySelector('.issue-compare').focus({ preventScroll: true });
+        refreshIssuePreview('.issue-compare');
       });
       compare.classList.add('issue-compare');
       actions.append(compare);
-      if (showingCorrection) {
+      if (repair && showingCorrection) {
         actions.append(button('Apply suggestion & solve', 'primary', () => {
           pushHistory();
           stickers = repair.next.slice();
@@ -515,6 +632,8 @@
       }
     }
     actions.append(button('Back to issues', 'text-button', () => {
+      stopRepairPlayback();
+      drawPreview();
       results.querySelectorAll('.issue-button')[index]?.focus();
     }));
     issuePreview.append(actions);
@@ -656,7 +775,7 @@
     };
     const guidance = {
       'invalid-corner': 'Compare all three highlighted stickers on this corner with the same piece on your cube.',
-      'mirrored-corner': 'Check the order of these three stickers around the physical corner. If several corners are flagged, first check the centre colours and the top edge you used for each face.',
+      'mirrored-corner': 'Compare the three stickers with the same corner on your cube. If several corners are flagged, first check the centre colours and the top edge you used for each face.',
       'duplicate-corner': 'Find the two corners with these colours in the entry and compare both with the physical pieces.',
       'twisted-corner': 'Compare the colour order on the physical corners. Use a suggested orientation if you can identify a corner that was twisted.',
       'invalid-edge': 'Check both stickers on the highlighted edge against the same physical piece and its adjoining faces.',
@@ -713,6 +832,7 @@
         facelets: positions,
         colour: colourCode,
         groupByFace: totalCount,
+        mirrored: error.code === 'mirrored-corner',
         guidance: guidance[error.code] ?? (totalCount || centreCount
           ? 'Use the face buttons to review where this colour was entered. Compare those faces with your cube to find the missing or extra entries.'
           : 'Check the listed positions and the way each face is oriented against your cube.'),
@@ -731,6 +851,7 @@
     if (alternatives.length > 1) {
       alternatives.forEach((candidate, index) => {
         const option = button(largeChipTitle(candidate.label), '', () => {
+          stopRepairPlayback();
           choice = index;
           selectedIssue = null;
           showingCorrection = false;
@@ -928,6 +1049,7 @@
         candidate.type === 'twist' ? Cube.cornerNames[candidate.slots[0]] :
           candidate.changes.length + ' stickers · ' + (i + 1);
       const option = button(title, '', () => {
+        stopRepairPlayback();
         choice = i;
         selectedIssue = null;
         showingCorrection = false;
@@ -1028,6 +1150,7 @@
     const dy = event.clientY - drag.y;
     if (Math.hypot(dx, dy) > 4) dragged = true;
     if (!dragged) return;
+    if (repairFrame) stopRepairPlayback();
     yaw = drag.yaw - dx * 0.011;
     pitch = Math.max(-1.15, Math.min(1.15, drag.pitch + dy * 0.011));
     drawPreview();
@@ -1044,6 +1167,7 @@
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
   resetViewBtn?.addEventListener('click', () => {
+    stopRepairPlayback();
     yaw = paintCube.DEFAULT_YAW ?? 0.6907;
     pitch = paintCube.DEFAULT_PITCH ?? 0.5529;
     drawPreview();
@@ -1051,7 +1175,9 @@
 
   reducedMotion.addEventListener('change', () => {
     cancelAnimationFrame(animationFrame);
+    stopRepairPlayback();
     drawPreview();
+    drawIssuePreview();
   });
   byId('solve').addEventListener('click', () => {
     runCheck();
